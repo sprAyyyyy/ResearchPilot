@@ -1,0 +1,77 @@
+"""Read-only search over original, entirely synthetic fixture records."""
+
+import json
+from dataclasses import dataclass
+
+from .schemas import Paper, ResearchRequest, validate_filters, validate_text
+
+SEARCH_NAME = "search_fixture_papers"
+SEARCH_SPEC = {
+    "type": "function",
+    "function": {
+        "name": SEARCH_NAME,
+        "description": "Search fictional offline records. Results are not academic evidence.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 250},
+                "year_from": {"type": ["integer", "null"], "minimum": 1000, "maximum": 2100},
+                "year_to": {"type": ["integer", "null"], "minimum": 1000, "maximum": 2100},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+            },
+            "required": ["query", "limit"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SearchArguments:
+    query: str
+    limit: int
+    year_from: int | None = None
+    year_to: int | None = None
+
+    def __post_init__(self) -> None:
+        validate_text(self.query, "Query", 250)
+        validate_filters(self.year_from, self.year_to, self.limit)
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate argument")
+    return fields
+
+
+def parse_search_arguments(raw: str, request: ResearchRequest) -> SearchArguments:
+    if len(raw) > 2048:
+        raise ValueError("Arguments exceed size limit")
+    fields = json.loads(raw, object_pairs_hook=_unique_fields)
+    if not isinstance(fields, dict):
+        raise ValueError("Arguments must be an object")
+    args = SearchArguments(**fields)
+    return SearchArguments(
+        query=args.query,
+        limit=min(args.limit, request.max_papers),
+        year_from=max(x for x in (args.year_from, request.year_from, 1000) if x is not None),
+        year_to=min(x for x in (args.year_to, request.year_to, 2100) if x is not None),
+    )
+
+
+_FIXTURES = (
+    Paper("fixture-1", "Synthetic benchmark for sparse retrieval", ("Fixture Author A",), 2022),
+    Paper("fixture-2", "Synthetic benchmark for dense retrieval", ("Fixture Author B",), 2024),
+)
+
+
+async def search_fixture_papers(args: SearchArguments) -> tuple[Paper, ...]:
+    terms = set(args.query.casefold().split())
+    matches = (
+        paper for paper in _FIXTURES
+        if terms.intersection(paper.title.casefold().split())
+        and (args.year_from is None or paper.year >= args.year_from)
+        and (args.year_to is None or paper.year <= args.year_to)
+    )
+    return tuple(matches)[:args.limit]

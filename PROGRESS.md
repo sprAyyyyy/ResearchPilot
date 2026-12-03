@@ -7,7 +7,8 @@ Phase 0: design pack prepared; owner authorized public repository and initial do
 | Phase 0 design documents | Prepared | PRD, architecture, roadmap, evaluation protocol and prompts |
 | Phase 0 environment bootstrap | Verified | Cloud Python 3.12.14 and uv 0.13.9 available |
 | Phase 0 repository bootstrap | Verified locally | Locked sync, Ruff exit 0, pytest exit 0 (9 passed), standalone installed-package import |
-| Day 1–6 core implementation | Not started | — |
+| Day 1 agent foundation | Implemented and verified offline | Branch `day/01-foundation` from `8ff76db53346b7dff39c8b46cd2eb8567fd93012`. Ruff exit 0, pytest exit 0 (30 passed), offline CLI exit 0. Real-model smoke unrun. |
+| Day 2–6 core implementation | Not started | — |
 | Day 7 MVP | Not started | — |
 | Day 8–13 optimization and evaluation | Not started | — |
 | Day 14 release | Not started | — |

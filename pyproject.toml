@@ -8,7 +8,7 @@ version = "0.0.0"
 description = "Evidence-grounded scientific research assistant"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = ["httpx==0.28.1"]
 
 [dependency-groups]
 dev = [
