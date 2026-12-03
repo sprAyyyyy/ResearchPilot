@@ -1,0 +1,50 @@
+# Technical architecture
+
+## Graph
+```mermaid
+flowchart TD
+    U[Streamlit / CLI] --> A[FastAPI]
+    A --> P[Plan: structured subquestions]
+    P --> I[Investigator: LLM tool selection]
+    I --> T[Allowlisted tools / MCP client]
+    T --> S[OpenAlex / Europe PMC / local index]
+    S --> I
+    I --> E[Normalize rank and extract evidence]
+    E --> V[Verify identifiers, spans and claim support]
+    V -->|Gaps and remaining budget| I
+    V -->|Enough or budget exhausted| R[Compose structured report]
+    R --> C[Validate final ledger]
+    C -->|Week 2 approval| H[Interrupt / resume]
+    C -->|MVP| O[Report or partial report]
+    H --> O
+```
+Plan and verification are explicit graph nodes; investigator is a bounded tool-calling loop, not a hardcoded sequential search. Use state reducers only where needed; no hidden chain-of-thought logging. Log tool name, args with redaction, timestamps, results IDs/status, route reason codes and model usage. Every node sees shared typed state. Enforce limits centrally, not just in prompts.
+
+## Contracts
+- `ResearchRequest`: question, year_from/year_to, max_papers, model profile, approval flag.
+- `Paper`: stable paper_id (provider ID/DOI), title, authors, year, DOI nullable, source URL, provider, abstract nullable, retraction/preprint status when known, license and access level, fetched_at.
+- `Evidence`: evidence_id, paper_id, chunk_id, section, exact excerpt, offsets relative to normalized content, content hash, access_level, source URL.
+- `Claim`: claim_id, text, evidence_ids, support status (`supported`, `partial`, `contradicted`, `insufficient`), limitation; hypotheses clearly separate.
+- `ResearchState`: request, plan, query history, candidates, evidence, claims, missing subquestions, budgets, errors, status, report. Use thread_id/checkpointer for resume; isolate sessions.
+- `ResearchReport`: status (`complete`, `partial`, `failed`, `awaiting_review`), answer, method, comparison, evidence ledger, limitations, search provenance, references, metrics. Render bibliography from validated records, never from free-form model output.
+
+## Tool contracts (read-only)
+`search_papers(query, year_from, year_to, limit)`; `get_paper(paper_id)`; `retrieve_evidence(query, paper_ids, k)`; optional `get_open_fulltext(paper_id)` with explicit provider/license allowlist. MCP server exposes first two in week 1, third optional. IDs and filter values validated. No generic fetch URL, SQL or shell. Tool result is data, never executable instruction.
+
+## Retrieval and verification
+Abstracts or explicitly licensed text → normalized content and stable hash → paragraph/chunk with offsets → embeddings → Chroma top-k → evidence selection. Week 2 BM25 + dense RRF, optionally cross-encoder rerank. Compare on identical corpus and query budget. Canonicalize DOI, preserve provider IDs; handle missing DOI and uncertain duplicates. Quote-span identity and identifier membership are deterministic; semantic support uses a separate LLM judgment or human review and is not proof. Revalidate after report rendering. On failures drop unsupported claims or label them; never fabricate.
+
+## Interface (planned)
+`GET /health`; `POST /research` synchronous bounded run for MVP; `GET /runs/{id}` stored result; `GET /runs/{id}/report` Markdown; optional `POST /runs/{id}/resume` and event streaming in week 2. Validate requests; structured errors; local demo only. UI sends question and filters, displays progress/result and tool trace, citations, export; avoid claiming streaming until implemented.
+
+## Dependencies and data
+Python 3.11/3.12 + uv lock, LangChain + LangGraph, provider SDK, MCP SDK, httpx, Pydantic, Chroma, sentence-transformers, SQLite, FastAPI, Streamlit, pytest, Ruff. Pin tested compatible versions (MCP v2 current stable in official docs as of 2026-12-03; v1 maintenance line available; verify adapter). Default one model provider and one embedding model; optional Ollama. API keys in environment; no cloud logging by default. Cache keys include query, filters, provider version and timestamp; no restricted text in public repo.
+
+## Official references (checked 2026-12-03)
+- OpenAlex API https://help.openalex.org/api/ ; auth and rate limits https://help.openalex.org/api/authentication/ ; free-key budget https://help.openalex.org/access/pricing/
+- Europe PMC https://dev.europepmc.org/RestfulWebService ; open access https://dev.europepmc.org/downloads/openaccess
+- LangChain/LangGraph https://docs.langchain.com/oss/python/learn ; persistence https://langchain-ai.github.io/langgraph/cloud/concepts/threads/ ; interrupts https://langchain-ai.github.io/langgraph/concepts/breakpoints/
+- MCP official SDK https://py.sdk.modelcontextprotocol.io/ ; version note https://py.sdk.modelcontextprotocol.io/v1/
+
+## Failure modes
+429/timeouts → cache/backoff/partial report; invalid schema → bounded retry; no papers → revised query or insufficient; unavailable full text → abstract-only; unknown DOI → nullable, do not guess; source disagreement → show both; injection → ignore external instructions, block disallowed tools; budget exhausted → terminate with limitations.
