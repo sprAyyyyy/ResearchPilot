@@ -1,0 +1,24 @@
+[build-system]
+requires = ["uv_build==0.13.9"]
+build-backend = "uv_build"
+
+[project]
+name = "researchpilot"
+version = "0.0.0"
+description = "Evidence-grounded scientific research assistant"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest==8.4.2",
+    "ruff==0.13.3",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib"]
+
+[tool.ruff]
+target-version = "py312"
