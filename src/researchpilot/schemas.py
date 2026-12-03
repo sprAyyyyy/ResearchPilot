@@ -1,0 +1,68 @@
+"""Typed contracts shared by the agent, tools, and model adapters."""
+
+from dataclasses import dataclass
+from typing import Literal
+
+
+def validate_text(value: object, label: str, limit: int) -> None:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise ValueError(f"{label} must contain 1 to {limit} characters")
+
+
+def validate_filters(year_from: int | None, year_to: int | None, limit: int) -> None:
+    for year in (year_from, year_to):
+        if year is not None and (type(year) is not int or not 1000 <= year <= 2100):
+            raise ValueError("Year must be an integer between 1000 and 2100")
+    if year_from is not None and year_to is not None and year_from > year_to:
+        raise ValueError("Start year must be at most end year")
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError("Paper limit must be an integer between 1 and 20")
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchRequest:
+    question: str
+    year_from: int | None = None
+    year_to: int | None = None
+    max_papers: int = 5
+
+    def __post_init__(self) -> None:
+        validate_text(self.question, "Question", 1000)
+        validate_filters(self.year_from, self.year_to, self.max_papers)
+
+
+@dataclass(frozen=True, slots=True)
+class Paper:
+    paper_id: str
+    title: str
+    authors: tuple[str, ...]
+    year: int
+    doi: str | None = None
+    source_url: str | None = None
+    source: Literal["synthetic_fixture"] = "synthetic_fixture"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    call_id: str
+    name: str
+    arguments: str
+
+
+ToolError = Literal["unknown_tool", "invalid_arguments", "tool_failure"]
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    call_id: str
+    papers: tuple[Paper, ...] = ()
+    error: ToolError | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ModelReply:
+    answer: str | None = None
+    calls: tuple[ToolCall, ...] = ()
+
+
+Message = ResearchRequest | ModelReply | ToolResult
