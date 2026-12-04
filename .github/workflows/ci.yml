@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [lightweight, rag-semantic]
+        profile: [lightweight, rag-semantic-mcp]
     env:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
@@ -34,13 +34,13 @@ jobs:
           uv run --locked --offline ruff check .
           uv run --locked --offline pytest -q
       - name: Full locked CPU suite
-        if: matrix.profile == 'rag-semantic'
+        if: matrix.profile == 'rag-semantic-mcp'
         run: |
-          uv sync --locked --extra rag --extra semantic
-          uv run --locked --offline --extra rag --extra semantic ruff check .
-          uv run --locked --offline --extra rag --extra semantic pytest -q --junitxml="$RUNNER_TEMP/rag-tests.xml"
+          uv sync --locked --extra rag --extra semantic --extra mcp
+          uv run --locked --offline --extra rag --extra semantic --extra mcp ruff check .
+          uv run --locked --offline --extra rag --extra semantic --extra mcp pytest -q --junitxml="$RUNNER_TEMP/rag-tests.xml"
       - name: Require integration tests to run
-        if: matrix.profile == 'rag-semantic'
+        if: matrix.profile == 'rag-semantic-mcp'
         run: |
           python - <<'PYTHON'
           import os
@@ -51,6 +51,8 @@ jobs:
           cases = {case.attrib["name"]: case for case in report.iter("testcase")}
           required = {
               "test_persistence_and_idempotent_ingestion",
+              "test_stdio_startup_discovery_and_papers",
+              "test_agent_uses_mcp_with_request_bounds",
               "test_actual_sentence_transformers_encode_with_generated_local_weights",
           }
           missing = required - cases.keys()

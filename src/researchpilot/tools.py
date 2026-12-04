@@ -5,6 +5,7 @@ import json
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import Literal
 
 from .academic import AcademicProvider, openalex_id
 from .documents import validate_paper_id
@@ -162,10 +163,14 @@ class ToolRegistry:
         self, fixture_search: SearchTool | None = search_fixture_papers,
         academic: AcademicProvider | None = None,
         evidence: EvidenceBackend | None = None,
+        *,
+        paper_mode: Literal["academic", "synthetic"] | None = None,
     ) -> None:
         self._tools = {}
         if fixture_search is not None:
             self._register(SEARCH_SPEC, parse_search_arguments, fixture_search, None)
+        if paper_mode is not None and (academic is None or fixture_search is not None or evidence is not None):
+            raise ValueError("MCP paper tools require an isolated registry")
         if academic is not None:
             async def search(args: SearchArguments) -> tuple[Paper, ...]:
                 return await academic.search_papers(args.query, args.year_from, args.year_to, args.limit)
@@ -173,8 +178,41 @@ class ToolRegistry:
             async def get(paper_id: str) -> tuple[Paper, ...]:
                 return (await academic.get_paper(paper_id),)
 
-            self._register(ACADEMIC_SEARCH_SPEC, parse_search_arguments, search, "openalex")
-            self._register(GET_PAPER_SPEC, _parse_get_arguments, get, "openalex")
+            if paper_mode is None:
+                self._register(ACADEMIC_SEARCH_SPEC, parse_search_arguments, search, "openalex")
+                self._register(GET_PAPER_SPEC, _parse_get_arguments, get, "openalex")
+            else:
+                source = "synthetic_fixture" if paper_mode == "synthetic" else "openalex"
+                search_spec = deepcopy(ACADEMIC_SEARCH_SPEC)
+                get_spec = deepcopy(GET_PAPER_SPEC)
+                corpus = "fictional fixtures" if paper_mode == "synthetic" else "OpenAlex works"
+                search_spec["function"]["description"] = f"Search {corpus} for paper records."
+                get_spec["function"]["description"] = f"Get a record from {corpus} by canonical paper ID."
+                get_spec["function"]["parameters"]["properties"]["paper_id"] = {
+                    "type": "string", "maxLength": 120,
+                    "pattern": r"^fixture-[A-Za-z0-9_-]{1,100}$" if paper_mode == "synthetic"
+                    else r"^openalex:W[1-9][0-9]{0,19}$",
+                }
+
+                def parse_get(raw: str, request: ResearchRequest) -> tuple[str, ResearchRequest]:
+                    fields = _parse_object(raw)
+                    if fields.keys() != {"paper_id"}:
+                        raise ValueError("Expected exactly one paper_id argument")
+                    paper_id = fields["paper_id"]
+                    validate_paper_id(paper_id, paper_mode)
+                    return paper_id, request
+
+                async def scoped_get(parsed: tuple[str, ResearchRequest]) -> tuple[Paper, ...]:
+                    paper_id, request = parsed
+                    paper = await academic.get_paper(paper_id)
+                    if paper.paper_id != paper_id or not evidence_in_scope(
+                        paper.year, paper.is_retracted, request.year_from, request.year_to,
+                    ):
+                        raise ValueError("Paper escaped request scope")
+                    return (paper,)
+
+                self._register(search_spec, parse_search_arguments, search, source)
+                self._register(get_spec, parse_get, scoped_get, source)
 
         if evidence is not None:
             corpus = evidence.corpus
