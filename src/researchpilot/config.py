@@ -18,6 +18,7 @@ class Settings:
     max_tool_calls: int
     max_research_retries: int
     run_timeout_seconds: int
+    academic_cache_ttl_seconds: int = 86_400
 
 
 def load_settings(environment: Mapping[str, str] | None = None) -> Settings:
@@ -37,6 +38,7 @@ def load_settings(environment: Mapping[str, str] | None = None) -> Settings:
         max_tool_calls=_read_limit(values, "MAX_TOOL_CALLS", 12, minimum=1),
         max_research_retries=_read_limit(values, "MAX_RESEARCH_RETRIES", 2, minimum=0),
         run_timeout_seconds=_read_limit(values, "RUN_TIMEOUT_SECONDS", 180, minimum=1),
+        academic_cache_ttl_seconds=_read_limit(values, "ACADEMIC_CACHE_TTL_SECONDS", 86_400, minimum=0),
     )
 
 

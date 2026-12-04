@@ -34,12 +34,21 @@ class ResearchRequest:
 @dataclass(frozen=True, slots=True)
 class Paper:
     paper_id: str
-    title: str
+    title: str | None
     authors: tuple[str, ...]
-    year: int
+    year: int | None
     doi: str | None = None
     source_url: str | None = None
-    source: Literal["synthetic_fixture"] = "synthetic_fixture"
+    source: Literal["synthetic_fixture", "openalex"] = "synthetic_fixture"
+    openalex_id: str | None = None
+    abstract: str | None = None
+    citation_count: int | None = None
+    provider: Literal["fixture", "openalex"] = "fixture"
+    is_open_access: bool | None = None
+    open_access_status: str | None = None
+    is_retracted: bool | None = None
+    access_level: Literal["synthetic", "metadata", "abstract", "full_text"] = "synthetic"
+    fetched_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +66,7 @@ class ToolResult:
     call_id: str
     papers: tuple[Paper, ...] = ()
     error: ToolError | None = None
+    source: Literal["synthetic_fixture", "openalex"] | None = None
 
 
 @dataclass(frozen=True, slots=True)

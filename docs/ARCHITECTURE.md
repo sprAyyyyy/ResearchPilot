@@ -48,3 +48,27 @@ Python 3.11/3.12 + uv lock, LangChain + LangGraph, provider SDK, MCP SDK, httpx,
 
 ## Failure modes
 429/timeouts → cache/backoff/partial report; invalid schema → bounded retry; no papers → revised query or insufficient; unavailable full text → abstract-only; unknown DOI → nullable, do not guess; source disagreement → show both; injection → ignore external instructions, block disallowed tools; budget exhausted → terminate with limitations.
+
+## Day 2 implementation
+
+The explicit async agent uses `ToolRegistry` to dispatch the fixture tool and
+optionally an injected `AcademicProvider` for `search_papers` and `get_paper`.
+The existing model and tool attempt caps, duplicate call ID checks, and run
+deadline surround registry execution. The hosted model smoke advertises only
+its original fixture tool. A model configured with `ToolRegistry.for_academic`
+advertises only OpenAlex search and lookup. The registry supplies both the JSON
+specifications sent to Chat Completions and the dispatch allowlist. Initial and
+later tool choices and system instructions can be configured independently.
+The academic CLI calls the provider directly.
+
+`OpenAlexProvider` performs bounded HTTPS reads of the Works API, normalizes
+records, and optionally persists successful results in `PaperCache`. The
+cache uses provider, schema version, and a hash of the operation and canonical
+arguments as its primary key. TTL applies to the response, while `fetched_at`
+records the source observation time. Labels distinguish original synthetic
+fixtures, OpenAlex metadata, and reconstructed abstracts. Open-access status
+records the provider's claim about availability. No full text is fetched.
+Singleton lookups compare the canonical requested and returned work IDs before
+writing to cache. A mismatched ID or HTTP redirect is rejected, including a
+merged work served under a different ID. Cache schema version 2 isolates
+records written before the identity check.
