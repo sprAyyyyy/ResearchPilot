@@ -110,3 +110,14 @@ could free a slot for a different paper. The budget now remembers every
 reserved source ID, while active selections alone authorize retrieval.
 The regression invalidates a source and verifies that neither it nor
 a replacement can be retrieved.
+
+## Local integrity and remote freshness
+
+The Chroma manifest can prove that a quotation matches the indexed snapshot
+after the upstream work has been retracted. An explicit canonical MCP lookup
+requests fresh metadata. A confirmed retraction returns a content-free
+status bound to the requested ID. Ordinary lookup failure records unverified
+freshness. Both cases quarantine the source for the run and reconcile prior
+claims with the remaining ledger. An empty search result carries no such
+signal. Try the stdio regressions in `tests/test_day04.py` and compare the
+source statuses shown by `ResearchReport.render()`.

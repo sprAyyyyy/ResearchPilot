@@ -60,6 +60,8 @@ def _encode_message(message: Message) -> dict:
             "papers": [paper.as_observation() for paper in message.papers],
             "error": message.error,
         }
+        if message.source_issue is not None:
+            content["source_issue"] = asdict(message.source_issue)
         if message.retrieval is not None:
             content["retrieval"] = asdict(message.retrieval)
         return {

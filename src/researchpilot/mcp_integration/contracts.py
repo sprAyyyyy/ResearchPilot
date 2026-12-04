@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from ..academic import AcademicProvider, normalize_doi, openalex_id
 from ..documents import validate_paper_id
 from ..retrieval import EvidenceBackend, evidence_in_scope
-from ..schemas import Paper, ResearchRequest
+from ..schemas import Paper, ResearchRequest, SourceIneligible, SourceIssue
 from ..tools import SearchArguments, ToolRegistry, search_fixture_papers
 
 Mode = Literal["synthetic", "academic"]
@@ -27,6 +27,7 @@ class WireResult(BaseModel):
 
     source: Literal["synthetic_fixture", "openalex"]
     papers: tuple[Paper, ...]
+    retracted_paper_id: str | None = None
 
 
 def registry_for(
@@ -116,6 +117,11 @@ def validate_papers(
         raise ValueError("invalid paper types") from None
     if result.source != source_for(mode):
         raise ValueError("invalid result source")
+    if result.retracted_paper_id is not None:
+        validate_paper_id(result.retracted_paper_id, mode)
+        if result.papers or result.retracted_paper_id != paper_id:
+            raise ValueError("Invalid retraction identity")
+        raise SourceIneligible(SourceIssue(result.retracted_paper_id, "retracted"))
     ids = {paper.paper_id for paper in result.papers}
     if len(ids) != len(rows) or (paper_id is not None and ids != {paper_id}):
         raise ValueError("invalid paper identity")

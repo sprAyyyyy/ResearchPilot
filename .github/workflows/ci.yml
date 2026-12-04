@@ -58,6 +58,8 @@ jobs:
               "test_host_registry_combines_mcp_papers_with_local_evidence",
               "test_graph_stdio_chroma_research_route",
               "test_graph_stdio_chroma_partial_route",
+              "test_graph_stdio_source_retraction_invalidation",
+              "test_graph_stdio_source_refresh_failure_is_not_retraction",
               "test_raw_protocol_rejections_and_legacy_connection",
               "test_request_timeout_sends_cancel_and_reaps_child",
               "test_cancellation_reaps_child_and_propagates",

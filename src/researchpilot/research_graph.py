@@ -18,8 +18,11 @@ from .documents import ingest_abstract
 from .providers import ModelProvider
 from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
 from .retrieval import ChromaEvidenceStore, Evidence, RetrievalResult, evidence_in_scope
-from .schemas import InvestigationContext, Message, Paper, ResearchRequest, ToolCall, ToolResult, validate_text
-from .tools import RETRIEVE_NAME, SEARCH_NAME, SearchArguments, ToolRegistry, parse_evidence_arguments, parse_search_arguments
+from .schemas import InvestigationContext, Message, Paper, ResearchRequest, SourceIssue, ToolCall, ToolResult, validate_text
+from .tools import (
+    RETRIEVE_NAME, SEARCH_NAME, SearchArguments, ToolRegistry,
+    parse_canonical_lookup, parse_evidence_arguments, parse_search_arguments,
+)
 
 MAX_CANDIDATES = 20
 MAX_SELECTED = 8
@@ -62,6 +65,7 @@ class ResearchState(TypedDict):
     search_history: tuple[SearchArguments, ...]
     candidates: tuple[Paper, ...]
     selected: tuple[str, ...]
+    source_issues: tuple[SourceIssue, ...]
     evidence: tuple[Evidence, ...]
     claims: tuple[Claim, ...]
     missing: tuple[str, ...]
@@ -181,6 +185,7 @@ def _stage_papers(
 ):
     candidates = {paper.paper_id: paper for paper in state["candidates"]}
     selected = dict.fromkeys(state["selected"])
+    issues = {issue.paper_id: issue for issue in state["source_issues"]}
     observed = {}
     sources = {item.evidence_id: item for item in state["evidence"]}
     request = state["request"]
@@ -195,8 +200,15 @@ def _stage_papers(
         if not _in_scope(request, paper):
             if known is not None:
                 candidates[paper.paper_id] = paper
+                status = "retracted" if paper.is_retracted is True else "out_of_scope"
+                previous = issues.get(paper.paper_id)
+                if previous is None or previous.status != "retracted":
+                    issues[paper.paper_id] = SourceIssue(paper.paper_id, status)
                 selected.pop(paper.paper_id, None)
                 sources = {key: item for key, item in sources.items() if item.paper_id != paper.paper_id}
+            continue
+        if paper.paper_id in issues:
+            # A later search can still be cached. Quarantine lasts for this run.
             continue
         if search is not None and not evidence_in_scope(paper.year, paper.is_retracted, search.year_from, search.year_to):
             continue
@@ -221,15 +233,19 @@ def _stage_papers(
                 selected[paper.paper_id] = None
             else:
                 selected.pop(paper.paper_id, None)
-    return tuple(candidates.values()), tuple(selected), tuple(sources.values()), tuple(observed.values())
+    return tuple(candidates.values()), tuple(selected), tuple(sources.values()), tuple(observed.values()), tuple(issues.values())
 
 
 def _current_evidence(state: ResearchState, store: ChromaEvidenceStore, records: tuple[Evidence, ...]):
     papers = {paper.paper_id: paper for paper in state["candidates"]}
     eligible = {}
+    quarantined = {issue.paper_id for issue in state["source_issues"]}
     for record in records:
         paper = papers.get(record.paper_id)
-        if record.paper_id not in state["selected"] or paper is None or not _in_scope(state["request"], record):
+        if (
+            record.paper_id in quarantined or record.paper_id not in state["selected"]
+            or paper is None or not _in_scope(state["request"], record)
+        ):
             continue
         source = ingest_abstract(paper, store.corpus)
         if (
@@ -276,10 +292,10 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     verified = ()
     try:
         if result.papers:
-            candidates, selected, evidence, observed = await asyncio.to_thread(
+            candidates, selected, evidence, observed, issues = await asyncio.to_thread(
                 _stage_papers, state, deps.store, result.papers, search, context.budget,
             )
-            updates = {"candidates": candidates, "selected": selected, "evidence": evidence}
+            updates = {"candidates": candidates, "selected": selected, "evidence": evidence, "source_issues": issues}
             result = replace(result, papers=observed)
         if result.retrieval is not None:
             verified = await asyncio.to_thread(_current_evidence, state, deps.store, result.retrieval.evidence)
@@ -292,8 +308,33 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
                 updates["evidence"] = tuple(by_id.values())
     except Exception:
         result = ToolResult(call.call_id, error="tool_failure")
+    issue = None
+    if name == "get_paper" and result.error != "invalid_arguments":
+        try:
+            paper_id = parse_canonical_lookup(call.arguments, deps.store.corpus)
+        except (ValueError, TypeError, RecursionError):
+            pass
+        else:
+            if result.source_issue is not None and result.source_issue.paper_id == paper_id:
+                issue = result.source_issue
+            elif paper_id in context.budget.selected_ids and (
+                result.error is not None or paper_id not in updates.get("selected", state["selected"])
+            ):
+                issue = SourceIssue(paper_id, "freshness_unverified")
+    if issue is not None:
+        issues = {item.paper_id: item for item in updates.get("source_issues", state["source_issues"])}
+        previous = issues.get(issue.paper_id)
+        if previous is None or issue.status == "retracted" or previous.status == "freshness_unverified":
+            issues[issue.paper_id] = issue
+        issue = issues[issue.paper_id]
+        result = replace(result, source_issue=issue)
+        updates.update(
+            source_issues=tuple(issues.values()),
+            selected=tuple(key for key in updates.get("selected", state["selected"]) if key != issue.paper_id),
+            evidence=tuple(item for item in updates.get("evidence", state["evidence"]) if item.paper_id != issue.paper_id),
+        )
     return _record(
-        state, context, "tool_execution", result.error or "ok", started,
+        state, context, "tool_execution", issue.status if issue is not None else result.error or "ok", started,
         tool=name, ids=tuple(item.evidence_id for item in verified),
         pending=tuple(remaining), search_history=history,
         observations=(*state["observations"], result), messages=(*state["messages"], result),
@@ -392,11 +433,13 @@ def _compose(
                    "Source integrity does not establish semantic claim support."]
     if missing:
         limitations.append("Some objectives have insufficient or conflicting evidence.")
+    if state["source_issues"]:
+        limitations.append("Sources with ineligibility or unverified freshness are quarantined for this run.")
     if state["errors"]:
         limitations.append("One or more workflow operations returned errors.")
     return ResearchReport(
         state["request"].question, status, state["plan"], claims, assessment_source, ledger, references, missing,
-        tuple(limitations), state["search_history"], usage, reason,
+        tuple(limitations), state["search_history"], usage, reason, state["source_issues"],
     )
 
 
@@ -457,7 +500,7 @@ async def run_research(
     context = _Context(dependencies, budget)
     state: ResearchState = {
         "request": request, "plan": (), "messages": (), "proposals": (), "pending": (),
-        "observations": (), "search_history": (), "candidates": (), "selected": (), "evidence": (),
+        "observations": (), "search_history": (), "candidates": (), "selected": (), "evidence": (), "source_issues": (),
         "claims": (), "missing": (), "answer": "", "usage": context.usage, "deadline": budget.expires_at,
         "termination": None, "errors": (), "trace": (), "report": None,
     }

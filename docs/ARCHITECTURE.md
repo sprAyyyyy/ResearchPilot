@@ -229,3 +229,28 @@ eligibility for retrieval without reopening that slot. Reporting is
 deterministic and consumes no model attempt, including after model-budget
 exhaustion. A contradictory assessment survives a later duplicate claim
 from the same objective.
+
+### Explicit source refresh and report provenance
+
+The graph validates source spans against the local abstract snapshot. It does
+not infer that a current local hash establishes remote freshness. Explicit
+canonical academic MCP lookup bypasses the singleton cache and asks OpenAlex
+once using the existing provider deadline and retry settings. A confirmed
+retraction returns an identity-bound status with no paper or abstract in the
+MCP result. The client accepts this status only for the requested singleton
+and matching corpus provenance. A request-scoped date exclusion is handled
+by the host registry.
+
+If an explicit lookup of a previously selected source fails or cannot
+establish an eligible abstract, the graph marks freshness unverified.
+Missing search hits do not establish retraction. The graph quarantines the
+affected source for the rest of the run, removes it from active retrieval and
+the final ledger, and keeps its cumulative budget reservation. Cached search
+results cannot remove a quarantine. Dependent findings are reconciled with
+the surviving ledger, and references come only from that ledger. There is no
+automatic remote refresh or cross-run quarantine persistence.
+
+The text report labels the assessment source and indexes evidence by its
+verified ID and source access level. It renders citations only for IDs
+present in the report ledger, and references only for matching ledger
+entries. Scripted assessments carry an explicit scientific-support warning.

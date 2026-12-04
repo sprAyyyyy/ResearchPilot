@@ -108,3 +108,13 @@
   The installed LangGraph distribution declares Python 3.10 or newer and
   includes the MIT license.
   [LangGraph 1.2.25 metadata](https://pypi.org/project/langgraph/1.2.25/)
+- D032. Represent a confirmed retraction as a content-free MCP singleton status
+  bound to the canonical work ID and corpus. Explicit production academic MCP
+  lookups bypass cached singleton records. A failed explicit lookup of a
+  selected source records freshness as unverified. Both outcomes quarantine
+  that source through the end of the run. Keep its reserved source slot and
+  the current local index snapshot. The report reconciles claims and references
+  against the filtered ledger.
+- D033. Keep JSON structured and extend the deterministic text renderer with
+  assessment source, claim and evidence associations, reference access levels,
+  missing objectives, source issues, limitations and actual budget counters.

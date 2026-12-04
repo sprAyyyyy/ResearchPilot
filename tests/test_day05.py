@@ -396,3 +396,40 @@ def test_graph_owned_mcp_context_reaps_process(monkeypatch, tmp_path, scenario):
     assert child.returncode is not None
     assert child.stdin._stream.is_closing()
     assert child.stdout._stream.at_eof()
+
+
+def test_text_report_provenance_and_no_fabricated_citations(dependencies):
+    report = run(dependencies()).report
+    text = report.render()
+    item = report.evidence[0]
+    assert "Status: complete (sufficient)" in text
+    assert "Assessment source: scripted" in text
+    assert "do not establish scientific support" in text
+    assert f"Evidence: {item.evidence_id}" in text
+    assert f"{item.paper_id} — Replay fixture (2024, synthetic data)" in text
+    assert "Missing subquestions: none" in text
+    assert "Usage: 3 model calls, 2 tool calls, 0 additional search rounds" in text
+
+    valid = report.findings[0]
+    model_report = replace(
+        report, status="partial", assessment_source="model", termination="search_limit",
+        missing_subquestions=("q2",), findings=(
+            replace(valid, assessment="conflicting"),
+            replace(valid, subquestion_id="q2", evidence_ids=("fabricated-id",)),
+        ),
+        references=(*report.references, replace(report.references[0], paper_id="unverified-reference")),
+    )
+    text = model_report.render()
+    assert "Status: partial (search_limit)" in text and "Assessment source: model" in text
+    assert "[conflicting] q1" in text and "[insufficient] q2" in text
+    assert "Missing subquestions: q2" in text
+    assert "fabricated-id" not in text and "unverified-reference" not in text
+
+    failed = replace(
+        report, status="failed", assessment_source="manual", termination="provider_error",
+        evidence=(), missing_subquestions=("q1", "q2"),
+    )
+    text = failed.render()
+    assert "Status: failed (provider_error)" in text and "Assessment source: manual" in text
+    assert "[insufficient] q1" in text and "References\n- None" in text
+    assert item.evidence_id not in text and "Missing subquestions: q1, q2" in text

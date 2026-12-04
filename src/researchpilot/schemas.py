@@ -70,6 +70,23 @@ class ToolCall:
     arguments: str
 
 
+SourceStatus = Literal["retracted", "out_of_scope", "freshness_unverified"]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceIssue:
+    paper_id: str
+    status: SourceStatus
+
+
+class SourceIneligible(Exception):
+    """Validated ineligibility without exposing paper content."""
+
+    def __init__(self, issue: SourceIssue) -> None:
+        super().__init__(issue.status)
+        self.issue = issue
+
+
 ToolError = Literal["unknown_tool", "invalid_arguments", "tool_failure"]
 
 
@@ -80,6 +97,7 @@ class ToolResult:
     error: ToolError | None = None
     source: Literal["synthetic_fixture", "openalex"] | None = None
     retrieval: RetrievalResult | None = None
+    source_issue: SourceIssue | None = None
 
 
 @dataclass(frozen=True, slots=True)

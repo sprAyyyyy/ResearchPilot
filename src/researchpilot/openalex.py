@@ -46,6 +46,7 @@ class OpenAlexProvider:
         retries: int = 2,
         timeout_seconds: float = 10,
         deadline_seconds: float = 30,
+        refresh_singletons: bool = False,
     ) -> None:
         if type(retries) is not int or not 0 <= retries <= 3:
             raise ValueError("OpenAlex retries must be between 0 and 3")
@@ -56,6 +57,7 @@ class OpenAlexProvider:
         self._cache = cache
         self._cache_event = cache_event
         self._retries = retries
+        self._refresh_singletons = refresh_singletons
         self._timeout = timeout_seconds
         self._deadline = deadline_seconds
         # HTTPX logs URLs at INFO. HTTP Core debug events can include response headers.
@@ -139,7 +141,7 @@ class OpenAlexProvider:
     async def get_paper(self, paper_id: str) -> Paper:
         work_id = openalex_id(paper_id)
         identity = ("get", work_id)
-        cached = self._lookup(identity)
+        cached = None if self._refresh_singletons else self._lookup(identity)
         expected_id = f"openalex:{work_id}"
         if cached:
             if cached[0].paper_id != expected_id:

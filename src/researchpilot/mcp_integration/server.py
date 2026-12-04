@@ -17,9 +17,10 @@ from ..academic import AcademicProvider
 from ..cache import PaperCache
 from ..openalex import OpenAlexProvider
 from ..retrieval import evidence_in_scope
-from ..schemas import ToolCall
+from ..schemas import SourceIneligible, ToolCall
 from ..tools import parse_search_arguments
 from .contracts import (
+    GET,
     SEARCH,
     WIRE_REQUEST,
     FixtureProvider,
@@ -53,6 +54,15 @@ def build_server(provider: AcademicProvider, mode: Mode) -> Server:
             call = ToolCall("mcp", params.name, arguments)
             async with provider_lock, asyncio.timeout(8):
                 result = await registry.execute(call, WIRE_REQUEST)
+            issue = result.source_issue
+            if (
+                params.name == GET and issue is not None and issue.status == "retracted"
+                and issue.paper_id == params.arguments["paper_id"]
+            ):
+                return types.CallToolResult(
+                    content=[types.TextContent(type="text", text="The requested paper is retracted.")],
+                    structured_content={"source": source_for(mode), "papers": [], "retracted_paper_id": issue.paper_id},
+                )
             if result.error:
                 return _error(result.error)
             papers = result.papers
@@ -78,7 +88,7 @@ def build_server(provider: AcademicProvider, mode: Mode) -> Server:
                 content=[types.TextContent(type="text", text="Use structured paper records.")],
                 structured_content=value,
             )
-        except (ValueError, TypeError, TimeoutError, RecursionError):
+        except (ValueError, TypeError, TimeoutError, RecursionError, SourceIneligible):
             return _error("tool_failure")
 
     return Server("ResearchPilot", version="0.0.0", on_list_tools=list_tools, on_call_tool=call_tool)
@@ -99,8 +109,10 @@ async def main(mode: Mode) -> None:
         raise ValueError("OpenAlex API key required")
     cache = PaperCache(Path(".cache/mcp-openalex.sqlite3"), 86_400)
     async with httpx.AsyncClient(trust_env=False) as client:
-        provider = OpenAlexProvider(client, api_key=key, cache=cache, retries=0,
-                                    timeout_seconds=3, deadline_seconds=7)
+        provider = OpenAlexProvider(
+            client, api_key=key, cache=cache, retries=0, timeout_seconds=3, deadline_seconds=7,
+            refresh_singletons=True,
+        )
         await serve(provider, mode)
 
 

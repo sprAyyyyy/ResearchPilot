@@ -4,15 +4,17 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from .academic import AcademicProvider, openalex_id
-from .documents import validate_paper_id
+from .documents import ingest_abstract, validate_paper_id
 from .retrieval import (
     MAX_K, MAX_PAPER_IDS, MAX_QUERY_LENGTH, EvidenceBackend, RetrievalResult, evidence_in_scope, validate_retrieval,
 )
-from .schemas import Paper, ResearchRequest, ToolCall, ToolResult, validate_filters, validate_text
+from .schemas import (
+    Paper, ResearchRequest, SourceIneligible, SourceIssue, ToolCall, ToolResult, validate_filters, validate_text,
+)
 
 # Allow 250 surrogate-pair escapes, escaped keys, filters and JSON syntax.
 MAX_SEARCH_ARGUMENTS = 3300
@@ -212,20 +214,21 @@ class ToolRegistry:
                 }
 
                 def parse_get(raw: str, request: ResearchRequest) -> tuple[str, ResearchRequest]:
-                    fields = _parse_object(raw)
-                    if fields.keys() != {"paper_id"}:
-                        raise ValueError("Expected exactly one paper_id argument")
-                    paper_id = fields["paper_id"]
-                    validate_paper_id(paper_id, paper_mode)
-                    return paper_id, request
+                    return parse_canonical_lookup(raw, paper_mode), request
 
                 async def scoped_get(parsed: tuple[str, ResearchRequest]) -> tuple[Paper, ...]:
                     paper_id, request = parsed
                     paper = await academic.get_paper(paper_id)
-                    if paper.paper_id != paper_id or not evidence_in_scope(
-                        paper.year, paper.is_retracted, request.year_from, request.year_to,
-                    ):
-                        raise ValueError("Paper escaped request scope")
+                    if paper.paper_id != paper_id:
+                        raise ValueError("Paper identity mismatch")
+                    if not evidence_in_scope(paper.year, paper.is_retracted, request.year_from, request.year_to):
+                        # Validate the corpus and entity identity without inspecting or returning the abstract.
+                        ingest_abstract(replace(paper, abstract=None), paper_mode)
+                        if paper.is_retracted is True:
+                            raise SourceIneligible(SourceIssue(paper_id, "retracted"))
+                        if paper.is_retracted is False or paper.is_retracted is None:
+                            raise SourceIneligible(SourceIssue(paper_id, "out_of_scope"))
+                        raise ValueError("Invalid retraction status")
                     return (paper,)
 
                 self._register(search_spec, parse_search_arguments, search, source)
@@ -300,8 +303,19 @@ class ToolRegistry:
             if isinstance(result, RetrievalResult):
                 return ToolResult(call.call_id, source=source, retrieval=result)
             return ToolResult(call.call_id, result, source=source)
+        except SourceIneligible as exc:
+            return ToolResult(call.call_id, error="tool_failure", source=source, source_issue=exc.issue)
         except Exception:
             return ToolResult(call.call_id, error="tool_failure", source=source)
+
+
+def parse_canonical_lookup(raw: str, corpus: Literal["academic", "synthetic"]) -> str:
+    fields = _parse_object(raw)
+    if fields.keys() != {"paper_id"}:
+        raise ValueError("Expected exactly one paper_id argument")
+    paper_id = fields["paper_id"]
+    validate_paper_id(paper_id, corpus)
+    return paper_id
 
 
 def _parse_get_arguments(raw: str, request: ResearchRequest) -> str:

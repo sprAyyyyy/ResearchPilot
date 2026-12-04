@@ -686,3 +686,32 @@ execution can return no matches, as happened in the two partial retries.
 Review compared locked package versions and sources with Day 4 and found
 no changes to existing entries. The commit and diff review found no
 credential-pattern matches and no committed caches, databases or models.
+
+### Independent review fixes
+
+A canonical academic MCP get bypasses cached singleton results. Confirmed
+retraction returns a content-free result bound to the singleton ID.
+Ordinary lookup failure on a selected source records freshness unverified.
+Either outcome quarantines the source for the run, even if a later cached
+search still returns its old abstract. The graph removes the affected spans
+and references and downgrades dependent claims. The budget reservation and
+physical index snapshot are retained. There is no scheduled or implicit
+remote refresh.
+
+The text report now includes assessment provenance, evidence associations,
+reference identifiers and access labels, missing objectives, source issues,
+limitations and usage. The renderer only lists references backed by the
+validated ledger.
+
+The locked lightweight rerun exited 0 with 126 passing and 36 skipped.
+The full CPU/RAG/semantic/MCP/graph rerun exited 0 with 225 passing and
+zero skipped. Both Ruff checks, the CI XML gate and all seven offline demos
+exited 0. The existing stdio and Chroma tests remain in the gate along with
+both the confirmed-retraction and failed-lookup regressions. The mocked
+server test seeds a singleton cache, switches provider state before the
+explicit lookup and checks child exit and closed pipes.
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph \
+  pytest -q tests/test_day04.py -k 'source_retraction_invalidation or source_refresh_failure or retraction_status'
+```
