@@ -95,6 +95,9 @@ def main() -> None:
     print("Synthetic data and scripted model and assessment adapters")
     for event in run.trace:
         print(json.dumps(asdict(event)))
+    print(json.dumps({
+        "candidate_count": run.candidate_count, "selected_count": run.selected_count, "elapsed_ms": run.elapsed_ms,
+    }))
     print(run.report.to_json())
     if run.report.status != ("partial" if scenario == "partial" else "complete"):
         raise SystemExit(1)

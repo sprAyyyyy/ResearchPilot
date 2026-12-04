@@ -162,7 +162,10 @@ def test_claim_assessment_and_missing_evidence(dependencies, assessment):
         async def assess(self, plan, answer, evidence):
             status = "supported" if assessment == "fabricated" else assessment
             ids = ("made-up-id",) if assessment == "fabricated" else (evidence[0].evidence_id,)
-            return (Claim("q1", "Uncertain claim.", ids, status),)
+            claim = Claim("q1", "Uncertain claim.", ids, status)
+            if assessment == "conflicting":
+                return claim, replace(claim, assessment="supported")
+            return (claim,)
 
     report = run(dependencies(assessor=Judge()), max_research_retries=0).report
     assert report.status == "partial" and report.missing_subquestions == ("q1", "q2")
@@ -215,15 +218,19 @@ def test_planner_and_verifier_model_attempts_share_budget(dependencies):
 
 
 def test_graph_timeout_cancellation_and_recursion(dependencies):
-    class Slow:
-        async def complete(self, messages):
-            await asyncio.sleep(30)
-
     async def test():
-        result = await run_research(REQUEST, dependencies(model=Slow()), replace(SETTINGS, run_timeout_seconds=0.1))
+        entered = asyncio.Event()
+
+        class Slow:
+            async def complete(self, messages):
+                entered.set()
+                await asyncio.sleep(30)
+
+        result = await run_research(REQUEST, dependencies(model=Slow()), replace(SETTINGS, run_timeout_seconds=1))
         assert result.report.termination == "deadline" and result.report.usage.model_calls == 1
+        entered.clear()
         task = asyncio.create_task(run_research(REQUEST, dependencies(model=Slow()), SETTINGS))
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(entered.wait(), timeout=10)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -270,3 +277,122 @@ def test_final_ledger_revalidates_after_assessment(dependencies):
     assert result.report.status != "complete"
     assert not result.report.evidence and not result.report.references
     assert all(claim.assessment == "insufficient" and not claim.evidence_ids for claim in result.report.findings)
+
+
+def test_cumulative_sources_cannot_be_replaced_after_invalidation(dependencies):
+    deps = dependencies(model=Model(
+        search(), search("retraction"), search("new"), retrieve("last"),
+        call("retrieve_evidence", {"query": "rank", "paper_ids": ["fixture-2"], "k": 1}, "replacement"),
+    ))
+    papers = iter(((PAPER,), (replace(PAPER, is_retracted=True),), (replace(PAPER, paper_id="fixture-2"),)))
+
+    class ChangingPapers(Papers):
+        async def search_papers(self, query, year_from, year_to, limit):
+            return next(papers)
+
+    deps = replace(deps, registry=registry_for(ChangingPapers(), "synthetic", evidence=deps.store))
+    request = replace(REQUEST, max_papers=1)
+    result = asyncio.run(run_research(request, deps, replace(SETTINGS, max_research_retries=0)))
+    assert (result.candidate_count, result.selected_count) == (2, 1)
+    assert not result.report.evidence
+    assert [event.status for event in result.trace if event.tool == "retrieve_evidence"] == [
+        "invalid_arguments", "invalid_arguments",
+    ]
+
+
+def test_cumulative_candidates_and_sources_are_hard_capped(dependencies):
+    papers = tuple(replace(PAPER, paper_id=f"fixture-{index}") for index in range(1, 23))
+    model = Model(call("search_papers", {"query": "rank", "limit": 20}))
+    deps = dependencies(model=model, papers=papers)
+    result = asyncio.run(run_research(
+        replace(REQUEST, max_papers=20), deps, replace(SETTINGS, max_research_retries=0),
+    ))
+    assert (result.candidate_count, result.selected_count) == (20, 8)
+
+
+def test_failed_planner_and_assessor_attempts_are_counted(dependencies):
+    class BrokenPlanner(ScriptedPlanner):
+        uses_model = True
+
+        async def plan(self, request):
+            raise RuntimeError("private planner error")
+
+    class BrokenAssessor(BothObjectives):
+        uses_model = True
+
+        async def assess(self, plan, answer, evidence):
+            raise RuntimeError("private assessor error")
+
+    planning = run(dependencies(planner=BrokenPlanner()), max_model_calls=1).report
+    assessment = run(dependencies(assessor=BrokenAssessor()), max_model_calls=4).report
+    assert (planning.status, planning.termination, planning.usage.model_calls) == ("failed", "provider_error", 1)
+    assert (assessment.status, assessment.termination, assessment.usage.model_calls) == ("partial", "provider_error", 4)
+    assert "private" not in planning.to_json() + assessment.to_json()
+
+
+def test_graph_stdio_chroma_partial_route():
+    result = asyncio.run(demo("partial"))
+    assert (result.report.status, result.report.termination) == ("partial", "search_limit")
+    assert result.report.usage.additional_search_rounds == 2
+    assert result.report.missing_subquestions == ("q2",)
+    assert (result.candidate_count, result.selected_count) == (1, 1)
+    assert [event.status for event in result.trace if event.node == "verifier"] == [
+        "research_again", "research_again", "search_limit",
+    ]
+
+
+@pytest.mark.parametrize("scenario", ["normal", "deadline", "provider_error", "recursion_limit", "cancel"])
+def test_graph_owned_mcp_context_reaps_process(monkeypatch, tmp_path, scenario):
+    import mcp.client.stdio
+
+    from researchpilot.mcp_integration.client import MCPAcademicProvider
+    from researchpilot.research_demo import ScriptedInvestigator
+
+    spawn = mcp.client.stdio._create_platform_compatible_process
+    children = []
+
+    async def observe(**kwargs):
+        child = await spawn(**kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(mcp.client.stdio, "_create_platform_compatible_process", observe)
+    store = ChromaEvidenceStore(tmp_path, FakeEmbedding(), "synthetic")
+
+    async def exercise():
+        entered = asyncio.Event()
+
+        class Failure:
+            async def complete(self, messages):
+                entered.set()
+                if scenario == "provider_error":
+                    raise RuntimeError("private provider detail")
+                await asyncio.sleep(30)
+
+        async def owner():
+            provider = MCPAcademicProvider()
+            async with provider.connect():
+                registry = registry_for(provider, provider.mode, evidence=store)
+                model = ScriptedInvestigator(registry, "normal") if scenario == "normal" else Failure()
+                deps = Dependencies(model, ScriptedPlanner(), ScriptedAssessor(), registry, store)
+                return await run_research(
+                    REQUEST, deps, replace(SETTINGS, run_timeout_seconds=1) if scenario == "deadline" else SETTINGS,
+                    recursion_limit=1 if scenario == "recursion_limit" else None,
+                )
+
+        if scenario == "cancel":
+            task = asyncio.create_task(owner())
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            result = await owner()
+            assert result.report.termination == ("sufficient" if scenario == "normal" else scenario)
+            assert "private provider detail" not in repr(result)
+
+    asyncio.run(exercise())
+    (child,) = children
+    assert child.returncode is not None
+    assert child.stdin._stream.is_closing()
+    assert child.stdout._stream.at_eof()

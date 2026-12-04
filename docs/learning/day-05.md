@@ -103,3 +103,10 @@ ledger handling and preserving partial output on a hard deadline.
 
 [Official Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) ·
 [StateGraph source](https://github.com/langchain-ai/langgraph/blob/main/libs/langgraph/langgraph/graph/state.py)
+
+During pre-submission review, the active selection set was found to be
+insufficient for the cumulative cap. Invalidating an indexed abstract
+could free a slot for a different paper. The budget now remembers every
+reserved source ID, while active selections alone authorize retrieval.
+The regression invalidates a source and verifies that neither it nor
+a replacement can be retrieved.

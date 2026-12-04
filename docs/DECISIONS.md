@@ -101,3 +101,10 @@
   independent. The report records assessment provenance and retains
   unsupported or contradictory claims for review. Original synthetic
   MCP abstracts exercise this path without external providers.
+- D031. Charge candidate and selection slots cumulatively through the
+  shared run budget. Reserve a selection before an index write and
+  retain the reservation after invalidation or a failed write.
+  All 16 new package-version entries come from the existing PyPI source.
+  The installed LangGraph distribution declares Python 3.10 or newer and
+  includes the MIT license.
+  [LangGraph 1.2.25 metadata](https://pypi.org/project/langgraph/1.2.25/)

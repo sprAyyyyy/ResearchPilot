@@ -222,3 +222,10 @@ result. The surrounding MCP connection context owns process cleanup.
 A hard stop omits the evidence ledger when current spans cannot be
 revalidated. A caller that reuses the store must honor its single owning
 process constraint. Day 5 has no durable graph checkpoints.
+
+The candidate and source slots are cumulative for one run. The budget
+reserves a source slot before ingestion. Retraction or invalidation removes
+eligibility for retrieval without reopening that slot. Reporting is
+deterministic and consumes no model attempt, including after model-budget
+exhaustion. A contradictory assessment survives a later duplicate claim
+from the same objective.

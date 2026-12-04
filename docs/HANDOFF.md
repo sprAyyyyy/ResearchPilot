@@ -658,3 +658,31 @@ Base `main`, head `day/05-langgraph-workflow`. Reproduce a demo and explain
 the distinction between an absolute attempt budget and a graph recursion
 limit before approving the next day.
 [Graph diagram and exercise](learning/day-05.md) · [Runtime boundaries](ARCHITECTURE.md#day-5-bounded-research-workflow)
+
+### Pre-submission review
+
+The cumulative cap now reserves an ID before an index write. Removing a
+retracted source from the active set cannot free a slot for a different
+source. Tests check the 20-candidate and 8-source ceilings, failed planner
+and assessor attempts, and actual MCP child reaping after normal completion,
+provider failure, timeout, recursion exhaustion and external cancellation.
+The full XML gate now also requires the real stdio partial-report path.
+Duplicate positive assessments cannot overwrite a recorded contradiction.
+A regression deadline uses a one-second allowance so cold graph startup
+does not race the test's model attempt.
+
+The pre-submission locked suites exited 0 with 126 passed and 36 skipped
+in lightweight and 221 passed with zero skips in full. Targeted Day 5
+pytest exited 0 with 39 passed. All seven offline demos exited 0.
+
+| Graph case | Candidate / reserved source count | Graph wall time (ms) | Tool outcomes |
+|---|---:|---:|---|
+| normal | 2 / 2 | 60.92 | search ok, retrieval ok |
+| research | 2 / 2 | 70.49 | search ok, retrieval ok, search ok, retrieval ok |
+| partial | 1 / 1 | 58.99 | search ok, retrieval ok, search ok, search ok |
+
+Graph times exclude MCP startup and store preparation. Successful tool
+execution can return no matches, as happened in the two partial retries.
+Review compared locked package versions and sources with Day 4 and found
+no changes to existing entries. The commit and diff review found no
+credential-pattern matches and no committed caches, databases or models.

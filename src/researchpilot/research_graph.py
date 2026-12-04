@@ -78,6 +78,9 @@ class ResearchState(TypedDict):
 class ResearchRun:
     report: ResearchReport
     trace: tuple[TraceEvent, ...]
+    candidate_count: int
+    selected_count: int
+    elapsed_ms: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,7 +176,8 @@ def _in_scope(request: ResearchRequest, record: Paper | Evidence) -> bool:
 
 
 def _stage_papers(
-    state: ResearchState, store: ChromaEvidenceStore, papers: tuple[Paper, ...], search: SearchArguments | None,
+    state: ResearchState, store: ChromaEvidenceStore, papers: tuple[Paper, ...],
+    search: SearchArguments | None, budget: RunBudget,
 ):
     candidates = {paper.paper_id: paper for paper in state["candidates"]}
     selected = dict.fromkeys(state["selected"])
@@ -181,7 +185,7 @@ def _stage_papers(
     sources = {item.evidence_id: item for item in state["evidence"]}
     request = state["request"]
     for paper in papers:
-        if search is not None and len(observed) >= search.limit:
+        if monotonic() >= budget.expires_at or (search is not None and len(observed) >= search.limit):
             break
         try:
             source = ingest_abstract(paper, store.corpus)
@@ -198,18 +202,21 @@ def _stage_papers(
             continue
         doi = normalize_doi(paper.doi)
         if known is None and (
-            len(candidates) >= MAX_CANDIDATES or (
+            (paper.paper_id not in budget.candidate_ids and len(budget.candidate_ids) >= MAX_CANDIDATES) or (
                 doi is not None and any(normalize_doi(item.doi) == doi for item in candidates.values())
             )
         ):
             continue
+        budget.candidate_ids.add(paper.paper_id)
         candidates[paper.paper_id] = observed[paper.paper_id] = paper
         if known == paper and (paper.paper_id in selected or source is None):
             continue
         sources = {key: item for key, item in sources.items() if item.paper_id != paper.paper_id}
         if source is None:
             selected.pop(paper.paper_id, None)
-        elif paper.paper_id in selected or len(selected) < min(request.max_papers, MAX_SELECTED):
+        elif paper.paper_id in budget.selected_ids or len(budget.selected_ids) < min(request.max_papers, MAX_SELECTED):
+            # Reserve before indexing. Failed or cancelled writes cannot free a source slot.
+            budget.selected_ids.add(paper.paper_id)
             if store.ingest(paper):
                 selected[paper.paper_id] = None
             else:
@@ -270,7 +277,7 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     try:
         if result.papers:
             candidates, selected, evidence, observed = await asyncio.to_thread(
-                _stage_papers, state, deps.store, result.papers, search,
+                _stage_papers, state, deps.store, result.papers, search, context.budget,
             )
             updates = {"candidates": candidates, "selected": selected, "evidence": evidence}
             result = replace(result, papers=observed)
@@ -313,7 +320,11 @@ def _reconcile(plan, claims, ledger):
         status = claim.assessment
         if status == "supported" and (not ids or not set(claim.evidence_ids).issubset(allowed)):
             status = "insufficient"
-        reconciled[claim.subquestion_id, claim.text] = replace(claim, assessment=status, evidence_ids=ids)
+        key = (claim.subquestion_id, claim.text)
+        previous = reconciled.get(key)
+        if previous is not None and previous.assessment == "conflicting" and status != "conflicting":
+            continue
+        reconciled[key] = replace(claim, assessment=status, evidence_ids=ids)
     return tuple(reconciled.values())
 
 
@@ -328,10 +339,10 @@ async def verifier(state: ResearchState, runtime: Runtime[_Context]):
     started = monotonic()
     assessor = context.dependencies.assessor
     budget = context.budget
-    if assessor.uses_model and not budget.take_model():
-        return _stop(state, context, "verifier", "model_limit", started)
     try:
         ledger = await asyncio.to_thread(_current_evidence, state, context.dependencies.store, state["evidence"])
+        if assessor.uses_model and not budget.take_model():
+            return _stop(state, context, "verifier", "model_limit", started)
         claims = await assessor.assess(state["plan"], state["answer"], ledger)
     except Exception:
         return _stop(state, context, "verifier", "provider_error", started)
@@ -462,7 +473,10 @@ async def run_research(
                 async for snapshot in stream:
                     state = snapshot
         if state["report"] is not None:
-            return ResearchRun(state["report"], state["trace"])
+            return ResearchRun(
+                state["report"], state["trace"], len(budget.candidate_ids), len(budget.selected_ids),
+                round((monotonic() - started) * 1000, 2),
+            )
         reason = "provider_error"
     except TimeoutError:
         reason = "deadline" if deadline.expired() else "provider_error"
@@ -472,6 +486,6 @@ async def run_research(
         reason = "provider_error"
     # A hard stop leaves no time to recheck live evidence. Never return it as current.
     report = _compose(state, (), context.usage, reason, dependencies.assessor.source)
-    return ResearchRun(report, (*state["trace"], TraceEvent(
-        "workflow", reason, context.usage, round((monotonic() - started) * 1000, 2),
-    )))
+    elapsed_ms = round((monotonic() - started) * 1000, 2)
+    trace = (*state["trace"], TraceEvent("workflow", reason, context.usage, elapsed_ms))
+    return ResearchRun(report, trace, len(budget.candidate_ids), len(budget.selected_ids), elapsed_ms)

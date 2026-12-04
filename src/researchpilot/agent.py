@@ -23,6 +23,8 @@ class RunBudget:
     tool_calls: int = 0
     search_rounds: int = 0
     seen_ids: set[str] = field(default_factory=set)
+    candidate_ids: set[str] = field(default_factory=set)
+    selected_ids: set[str] = field(default_factory=set)
 
     @classmethod
     def start(cls, settings: Settings) -> "RunBudget":
