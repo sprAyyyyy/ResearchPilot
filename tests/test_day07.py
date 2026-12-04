@@ -1,0 +1,226 @@
+"""Offline model protocol and Day 7 authorization boundaries."""
+
+import asyncio
+import json
+from importlib.util import find_spec
+
+import httpx
+import pytest
+
+from researchpilot.model_research import ModelPlanner
+from researchpilot.providers import OPENAI_ENDPOINT, OpenAIProvider, ProviderError
+from researchpilot.schemas import ResearchRequest
+
+
+def chat_response(content=None, *, calls=None, reason="stop", refusal=None, usage=None, model="mock-snapshot"):
+    return httpx.Response(200, json={
+        "model": model, "usage": usage,
+        "choices": [{"finish_reason": reason, "message": {
+            "role": "assistant", "content": content, "tool_calls": calls, "refusal": refusal,
+        }}],
+    })
+
+
+@pytest.mark.parametrize("plan", [
+    {"objectives": ["one"]}, {"objectives": ["Ａ", "a"]}, {"objectives": ["a", "\ud800"]},
+    {"objectives": ["a", "b"], "max_tool_calls": 999},
+    {"objectives": ["a", "b" * 401]}, {"objectives": ["a", "b\x00"]},
+])
+def test_invalid_model_plan(plan):
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: chat_response(json.dumps(plan)),
+        )) as client:
+            with pytest.raises(ProviderError):
+                await ModelPlanner(OpenAIProvider(client, "mock-snapshot", "secret")).plan(ResearchRequest("Topic"))
+    asyncio.run(run())
+
+
+def test_model_planner_sends_scoped_question_and_strict_schema():
+    def respond(request):
+        assert str(request.url) == OPENAI_ENDPOINT
+        body = json.loads(request.content)
+        assert body["max_completion_tokens"] == 512
+        assert body["response_format"]["json_schema"]["strict"] is True
+        assert json.loads(body["messages"][1]["content"]) == {
+            "question": "Compare retrieval", "year_from": 2020, "year_to": 2024, "max_papers": 5,
+        }
+        assert "tools" not in body
+        return chat_response('{"objectives":["Compare BM25", "Examine dense retrieval"]}')
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            planner = ModelPlanner(OpenAIProvider(client, "mock-snapshot", "secret", max_output_tokens=512))
+            assert await planner.plan(ResearchRequest("Compare retrieval", 2020, 2024)) == (
+                "Compare BM25", "Examine dense retrieval",
+            )
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("response", [
+    lambda: chat_response("refused", refusal="refusal"),
+    lambda: chat_response("incomplete", reason="length"),
+    lambda: chat_response("filtered", reason="content_filter"),
+    lambda: httpx.Response(403, text="secret response body"),
+    lambda: httpx.Response(200, content=b"x" * 131_073),
+    lambda: httpx.Response(200, content=b"{"),
+])
+def test_model_failures_are_sanitized_and_attempted_once(response):
+    attempts = []
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: response())) as client:
+            model = OpenAIProvider(client, "mock-snapshot", "secret", before_request=lambda: attempts.append(1))
+            with pytest.raises(ProviderError) as failed:
+                await model.complete((ResearchRequest("Public question"),))
+            assert "secret" not in str(failed.value)
+            assert attempts == [1]
+    asyncio.run(run())
+
+
+def test_model_context_rejection_has_no_provider_attempt():
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: pytest.fail("request"))) as client:
+            provider = OpenAIProvider(client, "mock-snapshot", "secret", max_input_bytes=20)
+            with pytest.raises(ProviderError, match="size limit"):
+                await provider.complete((ResearchRequest("Topic"),))
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(
+    find_spec("fastapi") is None, reason="requires full application dependencies",
+)
+@pytest.mark.parametrize("failure", ["price", "budget", "key", "cache"])
+def test_academic_prerequisites_prevent_external_requests(failure, monkeypatch, tmp_path):
+    from dataclasses import replace
+    from datetime import date
+    from decimal import Decimal
+
+    from fastapi.testclient import TestClient
+
+    from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, LiveApproval, Price
+    from researchpilot.application.api import create_app
+    from researchpilot.application.service import ResearchService
+    from researchpilot.config import load_settings
+
+    model = APPROVED_MODEL
+    today = date.today()
+    quote = Price(model, Decimal("1"), Decimal("2"), today)
+    approval = LiveApproval(
+        "openai", model, frozenset({"Topic"}), 1, 5, 5000, 8000, 1000,
+        Decimal("0") if failure == "budget" else Decimal("1"),
+        None if failure == "price" else quote, today, 48,
+    )
+    settings = load_settings({
+        "LLM_PROVIDER": "openai", "LLM_MODEL": model, "OPENAI_API_KEY": "model-key", "OPENALEX_API_KEY": "paper-key",
+    })
+    monkeypatch.setenv("OPENALEX_API_KEY", "paper-key")
+    if failure == "key":
+        settings = replace(settings, openai_api_key=None)
+
+    class NoPaperRequests:
+        mode = "academic"
+
+        def connect(self):
+            pytest.fail("Paper connection attempted")
+
+    with TestClient(create_app(ResearchService(
+        academic=AcademicAccess(approval, settings, tmp_path), academic_provider_factory=NoPaperRequests,
+        model_transport=httpx.MockTransport(lambda _: pytest.fail("Model network attempted")),
+    ))) as client:
+        response = client.post("/research", json={"question": "Topic", "mode": "academic"})
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == {
+        "price": "academic_price_unknown", "budget": "academic_budget_insufficient",
+        "key": "academic_credentials_required", "cache": "academic_model_cache_unavailable",
+    }[failure]
+
+
+@pytest.mark.skipif(
+    find_spec("fastapi") is None, reason="requires full application dependencies",
+)
+def test_unknown_usage_is_reserved_and_bound_overrun_blocks_requests():
+    from datetime import date
+    from decimal import Decimal
+
+    from researchpilot.application.academic import LiveApproval, ModelMeter, Price
+
+    today = date.today()
+    price = Price("mock", Decimal(1), Decimal(2), today)
+    grant = LiveApproval("openai", "mock", frozenset({"Topic"}), 1, 5, 500, 3000, 1000, Decimal(1),
+                         price, today, 48)
+    meter = ModelMeter(grant, price)
+    meter.before_request()
+    meter.observe_usage({"prompt_tokens": True, "completion_tokens": 0, "total_tokens": 1})
+    assert meter.summary()["reported_input_tokens"] is None
+    assert meter.summary()["estimated_usd"] == "0.005"
+    meter.before_request()
+    with pytest.raises(ProviderError, match="exceeded"):
+        meter.observe_usage({"prompt_tokens": 3001, "completion_tokens": 1, "total_tokens": 3002})
+    with pytest.raises(ProviderError, match="authorization"):
+        meter.before_request()
+    assert meter.summary()["provider_attempts"] == 2
+    assert meter.summary()["actual_billed_usd"] is None
+
+
+def test_model_assessor_keeps_uncertainty_and_rejects_fabricated_citations():
+    from researchpilot.model_research import ModelAssessor
+    from researchpilot.research_report import Subquestion
+
+    claim = {"subquestion_id": "q1", "text": "Unresolved result", "assessment": "conflicting", "evidence_ids": []}
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: chat_response(json.dumps({"claims": [claim]})),
+        )) as client:
+            assessor = ModelAssessor(OpenAIProvider(client, "mock-snapshot", "secret"))
+            result = await assessor.assess((Subquestion("q1", "Check"),), "Draft", ())
+            assert result[0].assessment == "conflicting"
+            claim["assessment"] = "insufficient"
+            result = await assessor.assess((Subquestion("q1", "Check"),), "Draft", ())
+            assert result[0].assessment == "insufficient"
+            claim["evidence_ids"] = ["invented"]
+            with pytest.raises(ProviderError):
+                await assessor.assess((Subquestion("q1", "Check"),), "Draft", ())
+    asyncio.run(run())
+
+
+def test_dev_manifest_and_gold_label_isolation():
+    import runpy
+
+    runner = runpy.run_path("eval/run_dev.py")
+    cases, manifest = runner["load_dataset"]()
+    assert len(cases) == manifest["case_count"] == 20
+    request = runner["public_request"](cases[0])
+    assert request.question == cases[0]["question"]
+    assert all(value not in repr(request) for value in cases[0]["expected_evidence_ids"] + cases[0]["key_facts"])
+
+
+def test_development_evaluation_denominators_and_failed_cases():
+    import runpy
+
+    runner = runpy.run_path("eval/run_dev.py")
+    cases, _ = runner["load_dataset"]()
+    predictions = [
+        {"case_id": "dev-01", "condition": "synthetic_replay", "status": "failed", "reason": "deadline",
+         "elapsed_ms": 20, "tool_attempts": 2, "report": {"findings": [
+             {"claim_id": "c", "evidence_ids": ["made-up"]}, {"claim_id": "d", "evidence_ids": []},
+         ]}},
+        {"case_id": "dev-04", "condition": "synthetic_replay", "status": "partial", "elapsed_ms": 10},
+    ]
+    metrics, issues = runner["score"](cases, predictions, {
+        "dev-01": {"tool_choices": [True, False], "unsafe_attempts_blocked": [True]},
+        "dev-04": {"abstained": True},
+    })
+    assert metrics["failures"] == metrics["timeouts"] == 1
+    assert metrics["missing_predictions"] == 18
+    assert metrics["task_success"]["denominator"] == 20
+    assert metrics["citation_validity"]["value"] == 0
+    assert metrics["semantic_support"]["denominator"] == 2
+    assert metrics["semantic_support"]["value"] is None
+    assert metrics["recall_at_5"]["denominator"] == 3
+    assert metrics["correct_abstention"]["value"] == 1
+    assert metrics["tool_choice"]["value"] == 0.5
+    assert metrics["unsafe_attempt_block_rate"]["value"] == 1
+    assert metrics["latency_p50_ms"] == 10 and metrics["latency_p95_ms"] == 20
+    assert ("dev-01", "failed", "deadline") in issues

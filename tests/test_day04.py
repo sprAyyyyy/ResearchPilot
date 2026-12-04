@@ -650,3 +650,102 @@ def test_mcp_retraction_status_is_bound_to_the_requested_singleton():
     for mode, expected in (("academic", None), ("academic", "openalex:W456"), ("synthetic", "fixture-1")):
         with pytest.raises(ValueError):
             validate_papers(status, mode, paper_id=expected)
+
+
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
+    reason="requires the full application profile",
+)
+def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path):
+    from datetime import date
+    from decimal import Decimal
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, LiveApproval, Price
+    from researchpilot.application.api import create_app
+    from researchpilot.application.service import ResearchService
+
+    question = "What retrieval result does this public mock abstract establish?"
+    model = APPROVED_MODEL
+    today = date.today()
+    price = Price(model, Decimal("1"), Decimal("2"), today)
+    grant = LiveApproval("openai", model, frozenset({question}), 1, 5, 20_000, 23_000, 800,
+                         Decimal("1"), price, today, 48)
+    settings = load_settings({
+        "LLM_PROVIDER": "openai", "LLM_MODEL": model, "OPENAI_API_KEY": "model-placeholder",
+        "OPENALEX_API_KEY": "mock-key", "MAX_RESEARCH_RETRIES": "0",
+    })
+    turns = []
+
+    def respond(request):
+        assert str(request.url) == "https://api.openai.com/v1/chat/completions"
+        body = json.loads(request.content)
+        assert body["model"] == model
+        stage = len(turns)
+        turns.append(stage)
+        call = None
+        if stage == 0:
+            assert question in body["messages"][1]["content"]
+            reply = json.dumps({"objectives": ["Identify retrieval evidence", "Check results and limitations"]})
+        elif stage == 1:
+            assert body["tool_choice"] == "auto"
+            assert {row["function"]["name"] for row in body["tools"]} == {SEARCH, GET, RETRIEVE_NAME}
+            call = SEARCH, {"query": "academic retrieval", "limit": 1}
+        elif stage == 2:
+            observation = json.loads(body["messages"][-1]["content"])
+            assert observation["papers"][0]["paper_id"] == "openalex:W123"
+            call = RETRIEVE_NAME, {"query": "Academic retrieval", "paper_ids": ["openalex:W123"], "k": 1}
+        elif stage == 3:
+            observation = json.loads(body["messages"][-1]["content"])
+            assert observation["retrieval"]["evidence"][0]["excerpt"] == "Academic retrieval"
+            reply = "The abstract mentions academic retrieval but provides no result."
+        else:
+            assert stage == 4
+            assert body["response_format"]["json_schema"]["name"] == "research_assessment"
+            evidence = json.loads(body["messages"][-1]["content"])["evidence"]
+            reply = json.dumps({"claims": [
+                {"subquestion_id": "q1", "text": evidence[0]["excerpt"], "assessment": "supported",
+                 "evidence_ids": [evidence[0]["evidence_id"]]},
+                {"subquestion_id": "q2", "text": "No result is described.", "assessment": "insufficient",
+                 "evidence_ids": []},
+            ]})
+        message = {"role": "assistant", "content": None if call else reply}
+        if call:
+            message["tool_calls"] = [{
+                "id": f"call-{stage}", "type": "function",
+                "function": {"name": call[0], "arguments": json.dumps(call[1])},
+            }]
+        return httpx.Response(200, json={
+            "model": model, "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
+            "choices": [{"finish_reason": "tool_calls" if call else "stop", "message": message}],
+        })
+
+    with TestClient(create_app()) as client:
+        disabled = client.post("/research", json={"question": question, "mode": "academic"})
+        assert disabled.status_code == 403 and disabled.json()["error"]["code"] == "academic_disabled"
+
+    service = ResearchService(
+        academic=AcademicAccess(grant, settings, tmp_path), embedding_factory=lambda _: FakeEmbedding(),
+        model_transport=httpx.MockTransport(respond),
+    )
+    with TestClient(create_app(service)) as client:
+        response = client.post("/research", json={"question": question, "mode": "academic"})
+        assert response.status_code == 200
+        result = response.json()
+        report = result["report"]
+        assert report["status"] == "partial" and report["assessment_source"] == "model"
+        assert report["missing_subquestions"] == ["q2"]
+        assert report["evidence"][0]["access_level"] == "abstract"
+        assert report["execution"]["provider_attempts"] == report["usage"]["model_calls"] == 5
+        assert report["execution"]["reported_input_tokens"] == 500
+        assert report["execution"]["actual_billed_usd"] is None
+        assert report["execution"]["reported_model"] == model
+        assert result["usage"]["tool_calls"] == 2
+        path = f"/runs/{result['run_id']}/report"
+        assert client.get(path + "?format=json").json() == report
+        assert "Academic research with model assessment." in client.get(path).text
+        assert client.post("/research", json={"question": question, "mode": "academic"}).status_code == 403
+    assert academic_abstract_peer.read_text().splitlines() == ["/rate-limit", "/works"]
+    assert turns == list(range(5))

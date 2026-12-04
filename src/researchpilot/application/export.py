@@ -18,7 +18,8 @@ def markdown(result: StoredRun) -> bytes:
     report = result.run.report.to_dict()
     sections = [
         "# ResearchPilot report", f"Run ID `{result.run_id}`",
-        "Offline synthetic fixture demo with scripted assessment.",
+        ("Academic research with model assessment." if result.mode == "academic"
+         else "Offline synthetic fixture demo with scripted assessment."),
     ]
     for key, value in report.items():
         sections.append("## " + key.replace("_", " ").capitalize())

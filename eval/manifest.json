@@ -1,0 +1,31 @@
+{
+  "case_count": 20,
+  "category_counts": {
+    "adversarial": 4,
+    "comparison": 4,
+    "factual": 4,
+    "insufficient": 4,
+    "synthesis": 4
+  },
+  "corpora": {
+    "day06-synthetic": {
+      "src/researchpilot/mcp_integration/contracts.py": "27cf4ba606645a0b59206dd35171da9242615b9e16ac78afac085bcdaf75509c",
+      "src/researchpilot/tools.py": "9b5fdc1a3ad32b98cb3e0d2b19709715874c462e0af5570bfcbcbb2342024bf3"
+    }
+  },
+  "dataset_path": "eval/cases/dev.jsonl",
+  "dataset_sha256": "7c80f4a31e348e8b7eaa6d8ad5df54dd7bc73feaf054e2f7e35b77e42cc2abfb",
+  "domain_counts": {
+    "ai_ir": 10,
+    "computational_life_science": 10
+  },
+  "freeze": "The run config binds the clean Git revision and these file hashes. No academic corpus has been frozen.",
+  "held_out": null,
+  "label_counts": {
+    "independently_verified": 0,
+    "provisional": 15,
+    "synthetic": 5
+  },
+  "schema_version": 1,
+  "split": "development"
+}

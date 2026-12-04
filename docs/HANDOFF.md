@@ -860,3 +860,16 @@ CPU pytest had 279 passed and zero skipped. Day 6 targeted pytest had 54
 passed and zero skipped. The local XML gate, all seven offline demos,
 the localhost and Streamlit integration tests, and the Chromium loopback
 smoke exited 0. Existing browser captures and sample exports are unchanged.
+
+## Day 7A
+
+Branch `day/07-mvp-release` starts from `a802c432135de5cd550b52122b3b0a1cf273c593`.
+Both locked baseline profiles passed, including 279 full tests with zero skips.
+Use the same profile flags above for regressions and the seven demos. Run
+`python eval/run_dev.py --run-id <unique-id>` in the full locked environment
+from a clean checkout. See [the evaluation report](../eval/REPORT.md) for
+results and [the release gates](RELEASE_GATE.md) for the unexecuted Day 7B plan.
+The operator must inject one `AcademicAccess` object into one service process
+after owner approval. Restarting the process resets its authorization counter,
+so the operator must reconcile remaining run and monetary limits before
+creating a new grant.

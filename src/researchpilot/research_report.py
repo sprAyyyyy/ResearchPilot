@@ -67,12 +67,15 @@ class ResearchReport:
     usage: Usage
     termination: Termination
     source_issues: tuple[SourceIssue, ...] = ()
+    execution: dict | None = None
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), ensure_ascii=False, sort_keys=True, allow_nan=False)
 
     def to_dict(self) -> dict:
         payload = asdict(self)
+        if self.execution is None:
+            del payload["execution"]
         for row, claim in zip(payload["findings"], self.findings, strict=True):
             row["claim_id"] = claim.claim_id
         return payload

@@ -1,6 +1,9 @@
 """Provider-neutral model interface and Chat Completions adapter."""
 
+import asyncio
 import json
+import re
+from collections.abc import Callable
 from dataclasses import asdict
 from typing import Protocol
 
@@ -87,9 +90,12 @@ def _encode_message(message: Message) -> dict:
 
 def _decode_reply(payload: bytes) -> ModelReply:
     try:
-        choice = json.loads(payload)["choices"][0]
+        choices = json.loads(payload)["choices"]
+        if not isinstance(choices, list) or len(choices) != 1:
+            raise ValueError
+        choice = choices[0]
         message = choice["message"]
-        if message["role"] != "assistant":
+        if message["role"] != "assistant" or message.get("refusal"):
             raise ValueError
         if choice["finish_reason"] == "stop":
             answer = message["content"]
@@ -126,7 +132,23 @@ class OpenAIProvider:
         system_instructions: str | None = None,
         first_tool_choice: str | None = None,
         tool_choice: str = "auto",
+        max_output_tokens: int = 256, max_input_bytes: int = 100_000,
+        timeout_seconds: float = 20,
+        before_request: Callable[[], None] | None = None,
+        observe_usage: Callable[[object], None] | None = None,
     ) -> None:
+        if (
+            not 1 <= max_output_tokens <= 16_384 or not 1 <= max_input_bytes <= 262_144
+            or not 0 < timeout_seconds <= 60 or not model.strip() or not api_key.strip()
+        ):
+            raise ValueError("Invalid model configuration")
+        self.model = model
+        self.reported_model: str | None = None
+        self._max_output_tokens = max_output_tokens
+        self._max_input_bytes = max_input_bytes
+        self._timeout = timeout_seconds
+        self._before_request = before_request
+        self._observe_usage = observe_usage
         self._client = client
         self._model = model
         self._api_key = api_key
@@ -155,7 +177,8 @@ class OpenAIProvider:
     async def complete(self, messages: tuple[Message, ...]) -> ModelReply:
         payload = {
             "model": self._model,
-            "max_completion_tokens": 256,
+            "max_completion_tokens": self._max_output_tokens,
+            "store": False,
             "messages": [
                 {"role": "system", "content": self._instructions},
                 *(_encode_message(message) for message in messages),
@@ -167,12 +190,43 @@ class OpenAIProvider:
                 tools=tools, parallel_tool_calls=False,
                 tool_choice=self._first_choice if len(messages) == 1 else self._choice,
             )
+        return _decode_reply(await self._request(payload))
+
+    async def structured(self, instructions: str, content: dict, name: str, schema: dict) -> str:
+        payload = {
+            "model": self.model,
+            "max_completion_tokens": self._max_output_tokens,
+            "store": False,
+            "messages": [
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": json.dumps(content, ensure_ascii=False)},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": name, "strict": True, "schema": schema},
+            },
+        }
+        reply = _decode_reply(await self._request(payload))
+        if reply.calls or reply.answer is None:
+            raise ProviderError("Expected structured response")
+        return reply.answer
+
+    async def _request(self, payload: dict) -> bytes:
+        try:
+            body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+        except (ValueError, TypeError, RecursionError):
+            raise ProviderError("Invalid model input") from None
+        if len(body) > self._max_input_bytes:
+            raise ProviderError("Model context exceeds size limit")
+        if self._before_request is not None:
+            self._before_request()
         response_body = bytearray()
         try:
-            async with self._client.stream(
+            async with asyncio.timeout(self._timeout), self._client.stream(
                 "POST", OPENAI_ENDPOINT,
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                json=payload,
+                headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+                content=body,
+                timeout=self._timeout,
                 follow_redirects=False,
             ) as response:
                 response.raise_for_status()
@@ -180,6 +234,17 @@ class OpenAIProvider:
                     response_body.extend(chunk)
                     if len(response_body) > 131_072:
                         raise ProviderError("Model response exceeds size limit")
-        except httpx.HTTPError:
+        except (httpx.HTTPError, TimeoutError):
             raise ProviderError("Model request failed") from None
-        return _decode_reply(bytes(response_body))
+        if self._observe_usage is not None:
+            try:
+                value = json.loads(response_body)
+            except (ValueError, RecursionError):
+                value = None
+            self._observe_usage(value.get("usage") if isinstance(value, dict) else None)
+            identity = value.get("model") if isinstance(value, dict) else None
+            if isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", identity):
+                self.reported_model = identity
+                if identity != self.model:
+                    raise ProviderError("Model identity did not match the approved snapshot")
+        return bytes(response_body)

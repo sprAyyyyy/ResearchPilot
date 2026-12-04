@@ -325,3 +325,16 @@ The acceptance boundary also checks each reference title against the active
 source manifest. The abstract snapshot keeps the title as optional metadata,
 with a null default for historical manifests. Title metadata does not change
 document, chunk, evidence, or claim IDs.
+
+## Day 7 academic mode
+
+`ResearchService` constructs the same graph with `ModelPlanner`,
+`OpenAIProvider` and `ModelAssessor` when the operator injects academic access.
+The planner and assessor use typed JSON-schema responses. The investigator
+uses the host registry's function specifications and automatic tool selection.
+A single budget covers all model roles. The transport meters outbound attempts
+and recognized usage without retaining raw response bodies. The service shuts
+down the child and drains local work before accepting the resulting ledger.
+Its academic export carries the mode, reported model identity when available,
+embedding version, token coverage, estimate basis and both elapsed times.
+Frozen replay evaluation is an external consumer of the application boundary.

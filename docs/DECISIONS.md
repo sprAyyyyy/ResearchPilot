@@ -149,3 +149,15 @@
   close Chroma and delete the temp directory before releasing admission.
   Check final usage, reserved source counts and monotonic elapsed metrics
   against the existing graph caps and server settings before publication.
+
+- D039 (Day 7A): Reuse Chat Completions for structured planning/assessment
+  and automatic function calling. Keep endpoint and authorization outside
+  request data. Share graph model limits and meter actual HTTP attempts
+  independently. Enforce a byte cap and reserve an uncached token estimate.
+- D040 (Day 7A): Use a process-local, explicit owner grant with an exact
+  public question allowlist, pinned model, dated rates, confirmed quota
+  policy and finite run/attempt limits. Reject failed prerequisites and
+  reserve the complete worst-case estimate per accepted submission.
+- D041 (Day 7A): Keep the verified ledger as the publication boundary.
+  Freeze the development inventory, label unverified science provisional,
+  and report synthetic replay separately from scientific evaluation.
