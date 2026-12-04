@@ -1,0 +1,115 @@
+"""Trusted read-only metadata server. Stdout belongs exclusively to MCP."""
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import sys
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import httpx
+from mcp import stdio_server, types
+from mcp.server.lowlevel import Server
+
+from ..academic import AcademicProvider
+from ..cache import PaperCache
+from ..openalex import OpenAlexProvider
+from ..retrieval import evidence_in_scope
+from ..schemas import ToolCall
+from ..tools import parse_search_arguments
+from .contracts import (
+    SEARCH,
+    WIRE_REQUEST,
+    FixtureProvider,
+    Mode,
+    approved_tools,
+    registry_for,
+    source_for,
+    validate_papers,
+)
+
+
+def _error(code: str) -> types.CallToolResult:
+    return types.CallToolResult(content=[types.TextContent(type="text", text=code)], is_error=True)
+
+
+def build_server(provider: AcademicProvider, mode: Mode) -> Server:
+    registry = registry_for(provider, mode)
+    tools = approved_tools(registry)
+    provider_lock = asyncio.Lock()
+
+    async def list_tools(ctx, params):
+        return types.ListToolsResult(tools=tools)
+
+    async def call_tool(ctx, params):
+        if params.name not in registry:
+            return _error("unknown_tool")
+        if provider_lock.locked():
+            return _error("server_busy")
+        try:
+            arguments = json.dumps(params.arguments if params.arguments is not None else {}, ensure_ascii=False)
+            call = ToolCall("mcp", params.name, arguments)
+            async with provider_lock, asyncio.timeout(8):
+                result = await registry.execute(call, WIRE_REQUEST)
+            if result.error:
+                return _error(result.error)
+            papers = result.papers
+            scope = {}
+            if params.name == SEARCH:
+                args = parse_search_arguments(arguments, WIRE_REQUEST)
+                scope = {"year_from": args.year_from, "year_to": args.year_to, "limit": args.limit}
+                papers = tuple(
+                    paper for paper in papers
+                    if evidence_in_scope(paper.year, paper.is_retracted, args.year_from, args.year_to)
+                )
+            else:
+                scope = {"paper_id": params.arguments["paper_id"]}
+            if mode == "academic":
+                # Avoid forwarding third-party landing links, including query tokens.
+                papers = tuple(replace(paper, source_url=paper.openalex_id) for paper in papers)
+            value = {"source": source_for(mode), "papers": [asdict(paper) for paper in papers]}
+            # Use a JSON array for authors before validating the serialized boundary.
+            for row in value["papers"]:
+                row["authors"] = list(row["authors"])
+            validate_papers(value, mode, **scope)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text="Use structured paper records.")],
+                structured_content=value,
+            )
+        except (ValueError, TypeError, TimeoutError, RecursionError):
+            return _error("tool_failure")
+
+    return Server("ResearchPilot", version="0.0.0", on_list_tools=list_tools, on_call_tool=call_tool)
+
+
+async def serve(provider: AcademicProvider, mode: Mode) -> None:
+    server = build_server(provider, mode)
+    async with stdio_server() as (reader, writer):
+        await server.run(reader, writer, server.create_initialization_options())
+
+
+async def main(mode: Mode) -> None:
+    if mode == "synthetic":
+        await serve(FixtureProvider(), mode)
+        return
+    key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    if not key:
+        raise ValueError("OpenAlex API key required")
+    cache = PaperCache(Path(".cache/mcp-openalex.sqlite3"), 86_400)
+    async with httpx.AsyncClient(trust_env=False) as client:
+        provider = OpenAlexProvider(client, api_key=key, cache=cache, retries=0,
+                                    timeout_seconds=3, deadline_seconds=7)
+        await serve(provider, mode)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("synthetic", "academic"), default="synthetic")
+    logging.disable(logging.CRITICAL)
+    try:
+        asyncio.run(main(parser.parse_args().mode))
+    except Exception:
+        print("ResearchPilot MCP server failed", file=sys.stderr)
+        sys.exit(1)

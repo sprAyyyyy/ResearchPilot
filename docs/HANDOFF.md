@@ -457,3 +457,135 @@ Ranks 2 and 3 had identical abstract text under distinct OpenAlex work IDs.
 The run used abstracts and included no academic relevance judgments. No paid API calls
 were made. Local full-profile Ruff and pytest exited 0 with 151 tests
 passed, zero skips, in 7.45 seconds.
+
+## Day 4 local MCP integration, 2026-12-04
+
+Remote `main` and the clean checkout matched
+`97b05527a06faa58b5969e1df967ce47a72a7187`. Before editing, locked lightweight
+pytest exited 0 with 117 passed and 34 skipped. Locked CPU `rag` plus
+`semantic` pytest exited 0 with 151 passed and zero skips.
+
+### Verification commands
+
+Use Python 3.12 and uv from the repository root. The Linux verification used
+Python 3.12.14, uv 0.13.9, and Torch 2.10.0+cpu. Run each profile's sync
+before its offline commands. The lightweight profile intentionally skips the
+MCP test module when the optional dependency is absent.
+
+```sh
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+uv sync --locked
+uv run --locked --offline ruff check .
+uv run --locked --offline pytest -q
+
+uv sync --locked --extra rag --extra semantic --extra mcp
+uv run --locked --offline --extra rag --extra semantic --extra mcp ruff check .
+uv run --locked --offline --extra rag --extra semantic --extra mcp pytest -q --junitxml=/tmp/researchpilot-day04-tests.xml
+uv run --locked --offline --extra rag --extra semantic --extra mcp python -m researchpilot.cli
+uv run --locked --offline --extra rag --extra semantic --extra mcp python -m researchpilot.rag_demo
+uv run --locked --offline --extra rag --extra semantic --extra mcp python -m researchpilot.mcp_integration.demo
+uv run --locked --offline --extra rag --extra semantic --extra mcp python -m researchpilot.mcp_integration.demo --agent
+```
+
+All commands exited 0. Lightweight pytest reported 117 passed and 35 skipped.
+The full suite reported 170 passed and zero skips, including 19 Day 4 cases.
+Day 1 completed with two model calls and one tool call. Day 3 validated three
+synthetic evidence spans from seven documents and seven chunks using the
+token-hash embedder. Day 4 completed with three fake model calls and two
+MCP tool calls, returning `Synthetic record fixture-2 (2024).` GitHub Actions
+now installs MCP in the complete CPU profile and requires zero skips.
+The pre-submission rerun preserved those counts and exit codes.
+
+### Observed protocol trace
+
+Both `mcp` and `mcp-types` were 2.3.0. The child advertised `tools`. Auto mode
+negotiated `2026-07-28`, and the explicit legacy test negotiated `2025-11-25`.
+Timings below are milliseconds from one locked protocol demo. Correlation IDs
+restart for each connection.
+
+| Process | ID | Wire method | Approved tool | Status | ms |
+|---|---:|---|---|---|---:|
+| Fixture | 1 | `server/discover` | | OK | 560.74 |
+| Fixture | 2 | `tools/list` | | OK | 1.62 |
+| Fixture | 3 | `tools/call` | `search_papers` | OK, 2 synthetic records | 1.93 |
+| Fixture | 4 | `tools/call` | `get_paper` | OK, `fixture-1` | 1.57 |
+| Negative probe | 3 | `tools/call` | | Unknown tool rejected | 1.71 |
+| Negative probe | 4 | `tools/call` | `search_papers` | Malformed arguments rejected | 1.05 |
+| Negative probe | 5 | `tools/call` | `get_paper` | Missing fixture returned tool error | 1.47 |
+| Academic preflight | 1 | `server/discover` | | Connection closed, no key forwarded | 702.47 |
+
+Fixture and negative-probe stdio contexts closed after 739.14 ms and 649.58 ms
+respectively. Subprocess tests independently asserted process return codes and
+stream cleanup, including after external cancellation and an unexpected
+server exit. A mock backend confirmed the quota check and successful cache
+reuse with actual stdio framing. No real model or OpenAlex requests ran.
+The agent demo exercises the existing function-call loop with `FakeModel`.
+No external MCP host was connected.
+
+### Pre-submission review
+
+The review compared the branch history and lock with the verified baseline.
+It found no baseline package version changes or removals. Both MCP packages
+report MIT in their installed license files and require Python 3.10 or later
+in their PyPI metadata. The checked-in SDK versions were tested together
+under Python 3.12.14.
+
+Run the following to reproduce the legacy and cancellation evidence against
+real child processes. The suite exited 0 with 19 passing cases.
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp pytest -q -s tests/test_day04.py
+```
+
+In the explicit legacy run, `initialize` ID 1 negotiated `2025-11-25`
+(524.37 ms), followed by an SDK-queued `notifications/initialized` and a
+successful `tools/list` ID 2 (1.63 ms). The request timeout run queued
+`notifications/cancelled` for `tools/call` ID 3 at 300.90 ms. The child
+observed handler cancellation while the stdio connection was still open.
+The adapter reported a local timeout at 301.16 ms. External task cancellation
+also queued a cancellation for ID 3, propagated Python cancellation and
+closed the stdio context. Tests independently verified child return codes
+and pipe closure after normal exit, startup timeout, request timeout,
+external cancellation, and unexpected exit.
+
+Methods and response statuses come from SDK stdio stream observations.
+A queued notification is an outgoing SDK stream observation. The timeout
+test separately confirms its effect in the child. `connect`, `invoke`,
+`stdio context_closed`, and model and registry traces are application events.
+
+### Owner review
+
+Pull request title **Day 4 — Read-only MCP server and agent client integration**.
+Base `main`, head `day/04-mcp-integration`. The change adds the optional SDK,
+a subprocess client and server, typed contract validation, an offline protocol
+and fake-agent demo, and a complete CPU CI gate. Review [the architecture](ARCHITECTURE.md)
+for remaining trust assumptions and [the learning note](learning/day-04.md)
+for the standalone commands and exercise. Reproduce the offline protocol demo
+and explain the schema-validation tradeoff before approving the next day.
+
+### Independent review fixes
+
+Use `registry_for(provider, provider.mode, evidence=store)` while the MCP
+provider is connected. Pass a local `EvidenceBackend` whose corpus matches
+the provider mode. Index creation and ingestion belong to the host. The
+child exposes only `search_papers` and `get_paper`. It rejects evidence
+retrieval calls. The adapter accepts academic aliases from the original
+`AcademicProvider` call path and sends canonical IDs over stdio.
+
+The combined regression uses a real stdio child with mocked OpenAlex HTTP
+and a local Chroma abstract index with the token-hash embedder. It performs
+search, canonical lookup and local retrieval in one scoped registry and
+checks that retrieval emits no MCP calls.
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp pytest -q tests/test_day04.py -k host_registry_combines
+```
+
+Search accepts a maximum-length escaped Unicode query up to the new raw
+JSON cap of 3,300 characters. The decoded 250-character cap and strict
+validation remain in force. See the verification commands above for the
+two full profiles and four offline demos.
+
+The review-fix rerun exited 0 in both locked profiles and both Ruff runs.
+Lightweight pytest reported 126 passed and 35 skipped. Full CPU/RAG/semantic/MCP
+pytest reported 182 passed with zero skips. All four offline demos exited 0.

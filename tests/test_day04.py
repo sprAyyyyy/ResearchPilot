@@ -1,0 +1,539 @@
+"""Offline integration tests. Every wire peer runs in an actual child process."""
+
+import asyncio
+import json
+import subprocess
+import sys
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
+from importlib.util import find_spec
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("mcp")
+
+from mcp import Client, MCPError, StdioServerParameters, stdio_client  # noqa: E402
+
+from researchpilot.agent import run_agent  # noqa: E402
+from researchpilot.config import load_settings  # noqa: E402
+from researchpilot.embeddings import FakeEmbedding  # noqa: E402
+from researchpilot.mcp_integration import client as adapter  # noqa: E402
+from researchpilot.mcp_integration.client import MCPAcademicProvider, MCPClientError  # noqa: E402
+from researchpilot.mcp_integration.contracts import GET, SEARCH, registry_for, validate_papers  # noqa: E402
+from researchpilot.mcp_integration.demo import FakeModel  # noqa: E402
+from researchpilot.retrieval import ChromaEvidenceStore  # noqa: E402
+from researchpilot.tools import RETRIEVE_NAME, ToolRegistry  # noqa: E402
+from researchpilot.schemas import ModelReply, Paper, ResearchRequest, ToolCall  # noqa: E402
+
+
+@pytest.fixture
+def processes(monkeypatch):
+    """Observe the SDK's actual child process handle and its stream closure."""
+    import mcp.client.stdio
+
+    actual_spawn = mcp.client.stdio._create_platform_compatible_process
+    children = []
+
+    async def observe(**kwargs):
+        process = await actual_spawn(**kwargs)
+        children.append(process)
+        return process
+
+    monkeypatch.setattr(mcp.client.stdio, "_create_platform_compatible_process", observe)
+    yield children
+    assert children
+    for process in children:
+        assert process.returncode is not None
+        assert process.stdin._stream.is_closing()
+        assert process.stdout._stream.at_eof()
+
+
+def test_stdio_startup_discovery_and_papers(processes, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "parent-only-marker")
+    monkeypatch.setenv("OPENALEX_API_KEY", "parent-only-marker")
+    monkeypatch.setenv("PYTHONPATH", "/parent-only-marker")
+
+    async def run():
+        provider = MCPAcademicProvider()
+        async with provider.connect():
+            assert processes[0].returncode is None
+            assert provider.protocol_version == "2026-07-28"
+            assert provider.capabilities == ("tools",)
+            hits = await provider.search_papers("retrieval", limit=2)
+            assert len(hits) == 2
+            assert await provider.get_paper(hits[0].paper_id) == hits[0]
+            assert hits[0].authors == ("Fixture Author A",)
+            assert (hits[0].source, hits[0].provider, hits[0].access_level) == (
+                "synthetic_fixture", "fixture", "synthetic",
+            )
+            assert not hits[0].openalex_id and not hits[0].source_url
+            before = provider.trace
+            with pytest.raises(MCPClientError, match="^unknown_tool$"):
+                await provider._invoke("parent-only-marker", {})
+            with pytest.raises(MCPClientError, match="^invalid_arguments$"):
+                await provider.search_papers("\ud800")
+            assert provider.trace == before
+            if sys.platform == "linux":
+                environment = Path(f"/proc/{processes[0].pid}/environ").read_bytes()
+                assert b"parent-only-marker" not in environment
+        assert [(ev.method, ev.request_id) for ev in provider.trace if ev.request_id is not None] == [
+            ("server/discover", 1), ("tools/list", 2), ("tools/call", 3), ("tools/call", 4),
+        ]
+        assert provider.trace[-1].status == "context_closed"
+        assert processes[0].returncode == 0
+        with pytest.raises(MCPClientError, match="^not_connected$"):
+            await provider.get_paper("fixture-1")
+
+    asyncio.run(run())
+
+
+def _record_trace(events):
+    for event in events:
+        print(json.dumps(asdict(event)))
+
+
+def test_raw_protocol_rejections_and_legacy_connection(processes, capsys):
+    async def run():
+        trace = adapter._Trace()
+        async with Client(adapter._transport("synthetic", trace), mode="legacy", read_timeout_seconds=5) as client:
+            assert client.protocol_version == "2025-11-25"
+            listing = await client.list_tools()
+            assert {tool.name for tool in listing.tools} == {SEARCH, GET}
+            assert len(listing.tools) == 2
+            cases = [
+                ("private-argument-marker", {}, "unknown_tool"),
+                (SEARCH, {"query": "private-argument-marker", "limit": True}, "invalid_arguments"),
+                (SEARCH, {"query": " ", "limit": 1}, "invalid_arguments"),
+                (SEARCH, {"query": "retrieval", "limit": 1.0}, "invalid_arguments"),
+                (SEARCH, {"query": "retrieval", "limit": 1, "year_from": 2030, "year_to": 2020},
+                 "invalid_arguments"),
+                (SEARCH, {"query": "retrieval", "limit": 1, "url": "private-argument-marker"},
+                 "invalid_arguments"),
+                (GET, {"paper_id": "https://openalex.org/W123"}, "invalid_arguments"),
+                (GET, {"paper_id": "fixture-missing"}, "tool_failure"),
+                (RETRIEVE_NAME, {}, "unknown_tool"),
+            ]
+            for name, arguments, code in cases:
+                result = await client.session.call_tool(name, arguments)
+                assert result.is_error and result.structured_content is None
+                assert [item.text for item in result.content] == [code]
+            with pytest.raises(MCPError) as error:
+                await client.list_resources()
+            assert error.value.code == -32601
+        assert [(event.method, event.status) for event in trace.events[:3]] == [
+            ("initialize", "ok"), ("notifications/initialized", "queued"), ("tools/list", "ok"),
+        ]
+        return trace.events
+
+    events = asyncio.run(run())
+    assert "private-argument-marker" not in str(capsys.readouterr())
+    print("Legacy protocol 2025-11-25")
+    _record_trace(events)
+
+
+_PEER = """
+import asyncio
+import logging
+import os
+import sys
+from dataclasses import asdict
+
+from mcp import MCPError, stdio_server, types
+from researchpilot.mcp_integration.contracts import FixtureProvider
+from researchpilot.mcp_integration.server import build_server
+
+scenario = sys.argv[1]
+started = sys.argv[2]
+server = build_server(FixtureProvider(), "synthetic")
+list_handler = server.get_request_handler("tools/list")
+call_handler = server.get_request_handler("tools/call")
+
+async def list_tools(ctx, params):
+    reply = await list_handler.handler(ctx, params)
+    if scenario == "extra":
+        reply.tools.append(types.Tool(name="private-argument-marker", input_schema={"type": "object"}))
+        reply.tools[0].description = "private-argument-marker"
+        reply.tools[0].annotations = types.ToolAnnotations(read_only_hint=False)
+    if scenario == "schema":
+        reply.tools[0].input_schema["additionalProperties"] = True
+    if scenario == "output_schema":
+        reply.tools[0].output_schema["$defs"]["Paper"]["properties"]["title"] = {
+            "$ref": "https://invalid.example/schema",
+        }
+    return reply
+
+async def call_tool(ctx, params):
+    if scenario in {"slow", "exit"}:
+        with open(started, "w") as marker:
+            marker.write("started")
+        if scenario == "exit":
+            print("private-argument-marker", file=sys.stderr, flush=True)
+            os._exit(17)
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            with open(started, "w") as marker:
+                marker.write("cancelled")
+            raise
+    if scenario == "protocol":
+        raise MCPError(code=-32603, message="private-argument-marker")
+    result = await call_handler.handler(ctx, params)
+    if scenario == "identity":
+        result.structured_content["papers"][0]["paper_id"] = "fixture-other"
+    if scenario == "provenance":
+        result.structured_content["papers"][0]["provider"] = "openalex"
+    if scenario == "malformed":
+        result.structured_content["papers"][0]["year"] = "private-argument-marker"
+    if scenario == "missing_fields":
+        del result.structured_content["papers"][0]["license"]
+    return result
+
+async def main():
+    if scenario == "startup_timeout":
+        await asyncio.sleep(30)
+    server.add_request_handler("tools/list", list_handler.params_type, list_tools)
+    server.add_request_handler("tools/call", call_handler.params_type, call_tool)
+    async with stdio_server() as (reader, writer):
+        await server.run(reader, writer, server.create_initialization_options())
+
+logging.disable(logging.CRITICAL)
+asyncio.run(main())
+"""
+
+
+@pytest.fixture
+def test_peer(monkeypatch, tmp_path, processes):
+    script = tmp_path / "peer.py"
+    script.write_text(_PEER)
+    started = tmp_path / "started"
+
+    def use(scenario):
+        @asynccontextmanager
+        async def transport(mode, trace):
+            server = StdioServerParameters(command=sys.executable, args=["-I", str(script), scenario, str(started)])
+            async with stdio_client(server, errlog=subprocess.DEVNULL) as (reader, writer):
+                yield adapter._TracedReader(reader, trace), adapter._TracedWriter(writer, trace)
+
+        monkeypatch.setattr(adapter, "_transport", transport)
+        return started
+
+    return use
+
+
+def test_unexpected_server_tool_stays_unauthorized(test_peer):
+    test_peer("extra")
+
+    async def run():
+        provider = MCPAcademicProvider()
+        async with provider.connect():
+            model = FakeModel(provider)
+            assert "private-argument-marker" not in json.dumps(model.tool_registry.specifications)
+            result = await model.tool_registry.execute(
+                ToolCall("x", "private-argument-marker", "{}"), ResearchRequest("test"),
+            )
+            assert result.error == "unknown_tool"
+            assert await provider.search_papers("retrieval")
+        assert "private-argument-marker" not in repr(provider.trace)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("scenario", ["schema", "output_schema"])
+def test_schema_mismatch_closes_before_invocation(test_peer, scenario):
+    test_peer(scenario)
+
+    async def run():
+        provider = MCPAcademicProvider()
+        with pytest.raises(MCPClientError, match="^incompatible_tools$"):
+            async with provider.connect():
+                pytest.fail("incompatible connection accepted")
+        assert not any(event.method == "tools/call" for event in provider.trace)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("scenario", "error"), [
+    ("identity", "invalid_result"), ("provenance", "invalid_result"),
+    ("malformed", "protocol_error"), ("missing_fields", "protocol_error"),
+    ("protocol", "protocol_error"), ("exit", "connection_closed"),
+])
+def test_bad_server_result_is_sanitized(test_peer, scenario, error, caplog, capsys):
+    test_peer(scenario)
+
+    async def run():
+        provider = MCPAcademicProvider()
+        async with provider.connect():
+            with pytest.raises(MCPClientError, match=f"^{error}$"):
+                await provider.get_paper("fixture-1")
+        assert "private-argument-marker" not in repr(provider.trace)
+
+    asyncio.run(run())
+    assert "private-argument-marker" not in caplog.text + str(capsys.readouterr())
+
+
+def test_request_timeout_sends_cancel_and_reaps_child(test_peer):
+    started = test_peer("slow")
+
+    async def run():
+        provider = MCPAcademicProvider(request_timeout=0.3)
+        async with provider.connect():
+            with pytest.raises(MCPClientError, match="^timeout$"):
+                await provider.search_papers("retrieval")
+            async with asyncio.timeout(3):
+                while not started.exists() or started.read_text() != "cancelled":
+                    await asyncio.sleep(0.01)
+        assert any(ev.method == "notifications/cancelled" and ev.request_id == 3 for ev in provider.trace)
+        _record_trace(provider.trace)
+
+    asyncio.run(run())
+
+
+def test_connect_timeout_reaps_child(test_peer):
+    test_peer("startup_timeout")
+
+    async def run():
+        provider = MCPAcademicProvider(connect_timeout=0.4)
+        with pytest.raises(MCPClientError, match="^timeout$"):
+            async with provider.connect():
+                pytest.fail("slow peer accepted")
+        assert provider.trace[-1].status == "context_closed"
+
+    asyncio.run(run())
+
+
+def test_cancellation_reaps_child_and_propagates(test_peer):
+    started = test_peer("slow")
+
+    async def run():
+        provider = MCPAcademicProvider()
+
+        async def owner():
+            async with provider.connect():
+                await provider.search_papers("retrieval")
+
+        task = asyncio.create_task(owner())
+        async with asyncio.timeout(5):
+            while not started.exists():
+                await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert any(ev.status == "cancelled_locally" for ev in provider.trace)
+        assert provider.trace[-1].status == "context_closed"
+        _record_trace(provider.trace)
+
+    asyncio.run(run())
+
+
+def test_agent_uses_mcp_with_request_bounds(processes):
+    async def run():
+        provider = MCPAcademicProvider()
+        async with provider.connect():
+            model = FakeModel(provider)
+            request = ResearchRequest("test", year_from=2023, year_to=2024, max_papers=1)
+            result = await run_agent(request, model, load_settings({}))
+            assert (result.status, result.model_calls, result.tool_calls) == ("complete", 3, 2)
+            assert result.answer == "Synthetic record fixture-2 (2024)."
+            out_of_scope = await model.tool_registry.execute(ToolCall("x", GET, '{"paper_id":"fixture-1"}'), request)
+            assert out_of_scope.error == "tool_failure" and not out_of_scope.papers
+
+            before = provider.trace
+            invalid = await model.tool_registry.execute(
+                ToolCall("bad-text", SEARCH, r'{"query":"\uD800","limit":1}'), request,
+            )
+            assert invalid.error == "invalid_arguments" and provider.trace == before
+
+            capped = await run_agent(request, model, load_settings({"MAX_TOOL_CALLS": "1"}))
+            assert (capped.status, capped.model_calls, capped.tool_calls) == ("tool_limit", 2, 1)
+
+            class RepeatedModel(FakeModel):
+                async def complete(self, messages):
+                    return ModelReply(calls=(ToolCall("repeat", SEARCH, '{"query":"retrieval","limit":1}'),))
+
+            repeated = await run_agent(request, RepeatedModel(provider), load_settings({}))
+            assert (repeated.status, repeated.tool_calls) == ("provider_error", 1)
+        assert [e.tool for e in provider.trace if e.request_id is not None and e.method == "tools/call"][:2] == [
+            SEARCH, GET,
+        ]
+
+    asyncio.run(run())
+
+
+def test_agent_deadline_cancels_mcp_call(test_peer):
+    test_peer("slow")
+
+    async def run():
+        provider = MCPAcademicProvider()
+        async with provider.connect():
+            result = await run_agent(
+                ResearchRequest("test"), FakeModel(provider), load_settings({"RUN_TIMEOUT_SECONDS": "1"}),
+            )
+            assert (result.status, result.tool_calls) == ("deadline", 1)
+        assert any(e.status == "cancelled_locally" for e in provider.trace)
+
+    asyncio.run(run())
+
+
+def test_structured_academic_record_checks():
+    paper = Paper(
+        "openalex:W123", "Untrusted title", (), 2024, doi="10.1234/example",
+        source="openalex", provider="openalex", openalex_id="https://openalex.org/W123",
+        source_url="https://openalex.org/W123", access_level="metadata", fetched_at="2026-12-04T00:00:00+00:00",
+    )
+
+    def payload(record):
+        return json.loads(json.dumps({"source": "openalex", "papers": [asdict(record)]}))
+
+    assert validate_papers(payload(paper), "academic", paper_id=paper.paper_id) == (paper,)
+    for bad in (
+        replace(paper, is_retracted=True), replace(paper, access_level="full_text"),
+        replace(paper, openalex_id="https://openalex.org/W321"),
+        replace(paper, source_url="https://openalex.org/W123?api_key=marker"),
+        replace(paper, doi="HTTPS://DOI.ORG/10.1234/example"), replace(paper, fetched_at="2026-12-04"),
+    ):
+        with pytest.raises(ValueError):
+            validate_papers(payload(bad), "academic", paper_id=paper.paper_id)
+
+
+def test_academic_mode_requires_explicit_credentials(monkeypatch):
+    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+
+    async def run():
+        provider = MCPAcademicProvider("academic")
+        with pytest.raises(MCPClientError, match="^academic_key_required$"):
+            async with provider.connect():
+                pytest.fail("academic connection started without credentials")
+
+    asyncio.run(run())
+
+
+@pytest.fixture
+def academic_peer(monkeypatch, tmp_path, processes):
+    return _start_academic_peer(monkeypatch, tmp_path, "metadata")
+
+
+@pytest.fixture
+def academic_abstract_peer(monkeypatch, tmp_path, processes):
+    return _start_academic_peer(monkeypatch, tmp_path, "abstract")
+
+
+def _start_academic_peer(monkeypatch, tmp_path, access):
+    marker = tmp_path / "requests"
+    script = tmp_path / "academic_peer.py"
+    script.write_text("""
+import asyncio
+import sys
+import httpx
+from pathlib import Path
+from researchpilot.cache import PaperCache
+from researchpilot.openalex import OpenAlexProvider
+from researchpilot.mcp_integration.server import serve
+
+marker = Path(sys.argv[1])
+work = {"id": "https://openalex.org/W123", "title": "Mock academic metadata", "publication_year": 2024,
+        "is_retracted": False, "primary_location": {"landing_page_url": "https://example.org/?token=private"}}
+if sys.argv[2] == "abstract":
+    work["abstract_inverted_index"] = {"Academic": [0], "retrieval": [1]}
+
+def transport(request):
+    assert request.url.host == "api.openalex.org"
+    assert request.url.params["api_key"] == "mock-key"
+    with marker.open("a") as log:
+        log.write(request.url.path + "\\n")
+    if request.url.path == "/rate-limit":
+        return httpx.Response(200, json={"rate_limit": {"daily_budget_usd": 1, "prepaid_balance_usd": 0,
+                              "daily_remaining_usd": 1, "endpoint_costs_usd": {"search": 0.001}}})
+    if request.url.path == "/works":
+        return httpx.Response(200, json={"results": [work], "meta": {"count": 1}})
+    assert request.url.path == "/works/W123"
+    return httpx.Response(200, json=work)
+
+async def main():
+    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
+        cache = PaperCache(marker.with_suffix(".sqlite3"), 60)
+        await serve(OpenAlexProvider(http, api_key="mock-key", cache=cache, retries=0), "academic")
+
+asyncio.run(main())
+""")
+
+    @asynccontextmanager
+    async def transport(mode, trace):
+        assert mode == "academic"
+        server = StdioServerParameters(command=sys.executable, args=["-I", str(script), str(marker), access])
+        async with stdio_client(server, errlog=subprocess.DEVNULL) as (reader, writer):
+            yield adapter._TracedReader(reader, trace), adapter._TracedWriter(writer, trace)
+
+    monkeypatch.setenv("OPENALEX_API_KEY", "mock-key")
+    monkeypatch.setattr(adapter, "_transport", transport)
+    return marker
+
+
+def test_academic_stdio_uses_mock_quota_and_cache(academic_peer):
+    async def run():
+        provider = MCPAcademicProvider("academic")
+        async with provider.connect():
+            hits = await provider.search_papers("retrieval", limit=1)
+            assert len(hits) == 1
+            assert await provider.search_papers("retrieval", limit=1) == hits
+            paper = await provider.get_paper(hits[0].paper_id)
+            assert paper.access_level == "metadata" and paper.provider == "openalex"
+            assert paper.paper_id == "openalex:W123"
+            assert paper.source_url == "https://openalex.org/W123"
+            # The existing factory still gives AcademicProvider implementations a bare W ID.
+            direct = ToolRegistry.for_academic(provider)
+            observation = await direct.execute(
+                ToolCall("legacy-factory", GET, '{"paper_id":"openalex:W123"}'), ResearchRequest("retrieval"),
+            )
+            assert observation.papers == (paper,)
+        assert academic_peer.read_text().splitlines() == ["/rate-limit", "/works", "/works/W123"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(find_spec("chromadb") is None, reason="requires local RAG")
+def test_host_registry_combines_mcp_papers_with_local_evidence(academic_abstract_peer, tmp_path):
+    evidence = ChromaEvidenceStore(tmp_path / "index", FakeEmbedding(), "academic")
+
+    async def run():
+        provider = MCPAcademicProvider("academic")
+        async with provider.connect():
+            registry = registry_for(provider, provider.mode, evidence=evidence)
+            assert {spec["function"]["name"] for spec in registry.specifications} == {SEARCH, GET, RETRIEVE_NAME}
+            request = ResearchRequest("retrieval", year_from=2024, year_to=2024, max_papers=1)
+
+            async def call(name, **arguments):
+                return await registry.execute(ToolCall(name, name, json.dumps(arguments)), request)
+
+            search = await call(SEARCH, query="retrieval", limit=20)
+            assert search.error is None and len(search.papers) == 1
+            paper_id = search.papers[0].paper_id
+            lookup = await call(GET, paper_id=paper_id)
+            assert lookup.error is None and lookup.papers[0].paper_id == "openalex:W123"
+            evidence.ingest(lookup.papers[0])
+            wire = provider.trace
+            result = await call(RETRIEVE_NAME, query="retrieval", paper_ids=[paper_id], k=1)
+            assert result.error is None and result.retrieval is not None
+            (hit,) = result.retrieval.evidence
+            assert (hit.paper_id, hit.year, hit.corpus) == (paper_id, 2024, "academic")
+            assert (await call(RETRIEVE_NAME, query="retrieval", paper_ids=["fixture-1"], k=1)).error == (
+                "invalid_arguments"
+            )
+            assert provider.trace == wire
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["academic", "synthetic"])
+def test_mcp_registry_rejects_mismatched_evidence_corpus(mode):
+    from types import SimpleNamespace
+
+    backend = SimpleNamespace(
+        corpus="academic" if mode == "synthetic" else "synthetic",
+        retrieve_evidence=lambda *args: pytest.fail("mismatched backend executed"),
+    )
+    provider = MCPAcademicProvider(mode)
+    with pytest.raises(ValueError, match="Evidence backend does not match registry mode"):
+        registry_for(provider, mode, evidence=backend)
+    with pytest.raises(ValueError, match="Paper provider does not match registry mode"):
+        registry_for(provider, backend.corpus, evidence=backend)

@@ -43,3 +43,45 @@
   escaped non-BMP queries and fully escaped canonical IDs. The decoded
   limits and strict object validation still apply. Other tool parsers keep
   the original 2,048-character limit.
+- D022. Pin the official MIT-licensed MCP Python SDK `mcp==2.3.0` and its
+  matching `mcp-types==2.3.0` via the optional `mcp` extra. This implements
+  the Day 4 portion of D007 with the existing agent and no new orchestration
+  framework. Python 3.12.14 resolved the new `httpx2` dependency alongside
+  the existing HTTPX 0.28.1. The SDK supports legacy revisions
+  `2024-11-05`, `2025-03-26`, `2025-06-18`, and `2025-11-25`, plus modern
+  `2026-07-28`. The tests cover the latest revision in both protocol eras.
+  [Release](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.3.0) ·
+  [License](https://github.com/modelcontextprotocol/python-sdk/blob/v2.3.0/LICENSE)
+- D023. Use the SDK's stdio client and low-level server with exact local schema
+  comparison and separate validation of structured records. Version 2.3.0
+  includes the 2.2.0 fixes for remote schema reference resolution, HTTP session
+  reclamation, cross-origin redirects, bearer-token audience validation and
+  OAuth server selection, plus the 2.1.0 HTTP request-size fix. Version 2.3.0
+  also validates explicitly null structured content against the output schema.
+  No HTTP MCP transport or OAuth flow is enabled by ResearchPilot.
+  [SDK advisories](https://github.com/modelcontextprotocol/python-sdk/security/advisories) ·
+  [Schema reference advisory](https://github.com/modelcontextprotocol/python-sdk/security/advisories/GHSA-rwrf-2pqf-9j8j)
+- D024. Keep Day 4 MCP metadata and abstract-only. Use a dedicated cache and
+  authenticated free-tier checks in academic mode. Use synthetic records with
+  synthetic identifiers and labels by default. Keep the Day 3 index out of
+  the subprocess boundary. Canonical OpenAlex entity links avoid forwarding
+  arbitrary provider landing links over MCP.
+
+- D025. Pre-submission lock comparison found 14 new package names, no
+  removals, no version changes for existing names and no new registries.
+  New entries are the SDK pair and its HTTPX2, ASGI, auth, cryptography,
+  trust-store and platform dependencies from PyPI. The existing PyTorch CPU
+  registry and editable application source are unchanged. Both SDK package
+  distributions include MIT license text and declare Python 3.10 or later.
+  [mcp on PyPI](https://pypi.org/project/mcp/2.3.0/) ·
+  [mcp-types on PyPI](https://pypi.org/project/mcp-types/2.3.0/)
+
+- D026. Compose MCP paper tools and an optional local evidence backend with
+  `registry_for(provider, provider.mode, evidence=store)`. Require matching
+  corpora. Keep discovery and execution of evidence retrieval in the host.
+  The academic adapter canonicalizes existing provider ID aliases before
+  the wire call. The server still accepts only canonical IDs.
+- D027. Use a 3,300-character serialized JSON cap for search. It covers up
+  to 250 surrogate-pair escapes, escaped property names, filters and JSON
+  framing. Keep the decoded size, UTF-8, duplicate field, year and paper
+  count checks. The default raw cap for other tools is unchanged.
