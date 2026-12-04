@@ -5,7 +5,7 @@ import asyncio
 import json
 import sqlite3
 import sys
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -51,7 +51,7 @@ async def _academic_search(args: argparse.Namespace, settings: Settings) -> int:
                 print(f"OpenAlex cache: {event}", file=sys.stderr)
     origin = "cached OpenAlex" if events == ["hit"] else "live OpenAlex"
     print(f"Academic search | source: {origin} | {len(papers)} record(s)", file=sys.stderr)
-    print(json.dumps([asdict(paper) for paper in papers], ensure_ascii=True, indent=2))
+    print(json.dumps([paper.as_observation() for paper in papers], ensure_ascii=True, indent=2))
     return 0
 
 

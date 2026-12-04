@@ -78,6 +78,8 @@ async def run_agent(
                     messages.append(observation)
                     kind = "fixtures" if tool == SEARCH_NAME else "papers"
                     detail = observation.error or f"ok ({len(observation.papers)} {kind})"
+                    if observation.retrieval is not None:
+                        detail = f"ok ({len(observation.retrieval.evidence)} evidence spans)"
                     trace.append(f"tool {tool_calls}: {detail}")
             return finish("model_limit")
     except TimeoutError:

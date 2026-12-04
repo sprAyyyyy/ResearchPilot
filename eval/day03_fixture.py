@@ -1,0 +1,56 @@
+"""Development-only retrieval check with frozen evidence labels."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from researchpilot.embeddings import FakeEmbedding
+from researchpilot.rag_demo import SYNTHETIC_PAPERS
+from researchpilot.retrieval import ChromaEvidenceStore
+
+# Labels were assigned from the source text before running these queries.
+# The first asks about an object and its destination. The second covers two nighttime events.
+CASES = (
+    ("amber compass observatory", {
+        "evidence:161f2ee9bbe3d07702bd7f1af0bd281b24485b24b682e1f2675ce8e44bc05366",
+        "evidence:9a3ac6b7f5c3ea0ef9b841799ef805f4caf56bbd1227aa261b502cf6b72aaae0",
+    }),
+    ("midnight clock train", {
+        "evidence:4a5693fc0b341699ad1af02b2630d28d8e08102306c42ffdecbedebac8777e40",
+        "evidence:28950d84fea0194d1b1b296b78633f6aed474754696b0558c8007ff6d4d1f215",
+    }),
+    ("fruit trees", {
+        "evidence:b5a4caacd8f23c19ca65277c82a9deaa2171100e4c1eea43d0853c6a6d8ccaa4",
+    }),
+)
+
+
+def main() -> None:
+    with TemporaryDirectory(prefix="researchpilot-fixture-") as path:
+        store = ChromaEvidenceStore(Path(path), FakeEmbedding(), "synthetic")
+        chunk_count = sum(len(store.ingest(paper)) for paper in SYNTHETIC_PAPERS)
+        paper_ids = [paper.paper_id for paper in SYNTHETIC_PAPERS]
+        cases = []
+        for query, gold in CASES:
+            result = store.retrieve_evidence(query, paper_ids, 5)
+            assert all(store.validate_evidence(item) for item in result.evidence)
+            predictions = [item.evidence_id for item in result.evidence]
+            matched = gold.intersection(predictions)
+            first = next((i for i, item in enumerate(predictions, 1) if item in gold), None)
+            cases.append({
+                "query": query, "relevant": sorted(gold), "predictions": predictions,
+                "matched": len(matched), "denominator": len(gold),
+                "recall_at_5": len(matched) / len(gold),
+                "reciprocal_rank_at_5": 0 if first is None else 1 / first,
+            })
+        print(json.dumps({
+            "mode": "synthetic deterministic token hash",
+            "documents": len(paper_ids), "chunks": chunk_count, "query_count": len(cases),
+            "recall_at_5_macro": sum(case["recall_at_5"] for case in cases) / len(cases),
+            "mrr_at_5": sum(case["reciprocal_rank_at_5"] for case in cases) / len(cases),
+            "cases": cases,
+        }, indent=2))
+
+
+if __name__ == "__main__":
+    main()

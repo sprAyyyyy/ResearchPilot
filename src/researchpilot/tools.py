@@ -1,13 +1,19 @@
 """Allowlisted academic tools and the synthetic fixture search."""
 
+import asyncio
 import json
-from copy import deepcopy
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from dataclasses import dataclass
 
 from .academic import AcademicProvider, openalex_id
+from .documents import validate_paper_id
+from .retrieval import (
+    MAX_K, MAX_PAPER_IDS, MAX_QUERY_LENGTH, EvidenceBackend, RetrievalResult, validate_retrieval,
+)
 from .schemas import Paper, ResearchRequest, ToolCall, ToolResult, validate_filters, validate_text
 
+RETRIEVE_NAME = "retrieve_evidence"
 SEARCH_NAME = "search_fixture_papers"
 SEARCH_SPEC = {
     "type": "function",
@@ -55,6 +61,40 @@ GET_PAPER_SPEC = {
         },
     },
 }
+
+
+def _retrieval_spec(synthetic: bool) -> dict:
+    corpus = "fictional fixtures" if synthetic else "OpenAlex abstracts"
+    return {
+        "type": "function",
+        "function": {
+            "name": RETRIEVE_NAME,
+            "description": f"Retrieve source spans from pre-ingested {corpus} using selected stable paper IDs.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_LENGTH},
+                    "paper_ids": {
+                        "type": "array", "minItems": 1, "maxItems": MAX_PAPER_IDS,
+                        "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 120},
+                    },
+                    "k": {"type": "integer", "minimum": 1, "maximum": MAX_K},
+                },
+                "required": ["query", "paper_ids", "k"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceArguments:
+    query: str
+    paper_ids: list[str]
+    k: int
+
+    def __post_init__(self) -> None:
+        validate_retrieval(self.query, self.paper_ids, self.k)
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +159,7 @@ class ToolRegistry:
     def __init__(
         self, fixture_search: SearchTool | None = search_fixture_papers,
         academic: AcademicProvider | None = None,
+        evidence: EvidenceBackend | None = None,
     ) -> None:
         self._tools = {}
         if fixture_search is not None:
@@ -133,9 +174,47 @@ class ToolRegistry:
             self._register(ACADEMIC_SEARCH_SPEC, parse_search_arguments, search, "openalex")
             self._register(GET_PAPER_SPEC, _parse_get_arguments, get, "openalex")
 
+        if evidence is not None:
+            corpus = evidence.corpus
+            synthetic = corpus == "synthetic"
+            expected_labels = ("fixture", "synthetic") if synthetic else ("openalex", "abstract")
+            if (
+                corpus not in ("academic", "synthetic")
+                or (synthetic and academic is not None)
+                or (not synthetic and fixture_search is not None)
+                or not callable(evidence.retrieve_evidence)
+            ):
+                raise ValueError("Evidence backend does not match registry mode")
+
+            async def retrieve(args: EvidenceArguments) -> RetrievalResult:
+                result = await asyncio.to_thread(evidence.retrieve_evidence, args.query, args.paper_ids, args.k)
+                if (
+                    result.corpus != corpus or len(result.evidence) > args.k
+                    or any(
+                        item.corpus != corpus or item.paper_id not in args.paper_ids
+                        or (item.provider, item.access_level) != expected_labels
+                        for item in result.evidence
+                    )
+                ):
+                    raise ValueError("Evidence result escaped the selected scope")
+                return result
+
+            def parse_evidence(raw: str, request: ResearchRequest) -> EvidenceArguments:
+                args = EvidenceArguments(**_parse_object(raw))
+                if len(args.paper_ids) > request.max_papers:
+                    raise ValueError("Selection exceeds the request paper budget")
+                for paper_id in args.paper_ids:
+                    validate_paper_id(paper_id, corpus)
+                return args
+
+            source = "synthetic_fixture" if synthetic else "openalex"
+            self._register(_retrieval_spec(synthetic), parse_evidence, retrieve, source)
+
     @classmethod
-    def for_academic(cls, provider: AcademicProvider) -> "ToolRegistry":
-        return cls(fixture_search=None, academic=provider)
+    def for_academic(
+        cls, provider: AcademicProvider, evidence: EvidenceBackend | None = None,
+    ) -> "ToolRegistry":
+        return cls(fixture_search=None, academic=provider, evidence=evidence)
 
     def _register(self, spec: dict, parse: Callable, execute: Callable, source: str | None) -> None:
         self._tools[spec["function"]["name"]] = (deepcopy(spec), parse, execute, source)
@@ -157,7 +236,10 @@ class ToolRegistry:
         except (ValueError, TypeError, RecursionError):
             return ToolResult(call.call_id, error="invalid_arguments", source=source)
         try:
-            return ToolResult(call.call_id, await execute(args), source=source)
+            result = await execute(args)
+            if isinstance(result, RetrievalResult):
+                return ToolResult(call.call_id, source=source, retrieval=result)
+            return ToolResult(call.call_id, result, source=source)
         except Exception:
             return ToolResult(call.call_id, error="tool_failure", source=source)
 

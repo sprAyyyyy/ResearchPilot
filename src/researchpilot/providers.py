@@ -55,14 +55,17 @@ def _encode_message(message: Message) -> dict:
         source = message.source
         if source is None and not message.error:
             source = message.papers[0].source if message.papers else "synthetic_fixture"
+        content = {
+            "source": source,
+            "papers": [paper.as_observation() for paper in message.papers],
+            "error": message.error,
+        }
+        if message.retrieval is not None:
+            content["retrieval"] = asdict(message.retrieval)
         return {
             "role": "tool",
             "tool_call_id": message.call_id,
-            "content": json.dumps({
-                "source": source,
-                "papers": [asdict(paper) for paper in message.papers],
-                "error": message.error,
-            }),
+            "content": json.dumps(content),
         }
     if not message.calls:
         return {"role": "assistant", "content": message.answer}

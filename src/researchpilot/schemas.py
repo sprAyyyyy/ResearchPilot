@@ -1,7 +1,12 @@
 """Typed contracts shared by the agent, tools, and model adapters."""
 
-from dataclasses import dataclass
-from typing import Literal
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from .retrieval import RetrievalResult
 
 
 def validate_text(value: object, label: str, limit: int) -> None:
@@ -49,6 +54,13 @@ class Paper:
     is_retracted: bool | None = None
     access_level: Literal["synthetic", "metadata", "abstract", "full_text"] = "synthetic"
     fetched_at: str | None = None
+    license: str | None = None
+
+    def as_observation(self) -> dict:
+        record = asdict(self)
+        if self.license is None:
+            del record["license"]
+        return record
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +79,7 @@ class ToolResult:
     papers: tuple[Paper, ...] = ()
     error: ToolError | None = None
     source: Literal["synthetic_fixture", "openalex"] | None = None
+    retrieval: RetrievalResult | None = None
 
 
 @dataclass(frozen=True, slots=True)
