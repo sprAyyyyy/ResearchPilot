@@ -724,7 +724,8 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
 
     with TestClient(create_app()) as client:
         disabled = client.post("/research", json={"question": question, "mode": "academic"})
-        assert disabled.status_code == 403 and disabled.json()["error"]["code"] == "academic_disabled"
+        assert disabled.status_code == 422
+        assert disabled.headers["X-ResearchPilot-Reason"] == "academic_disabled"
 
     service = ResearchService(
         academic=AcademicAccess(grant, settings, tmp_path), embedding_factory=lambda _: FakeEmbedding(),

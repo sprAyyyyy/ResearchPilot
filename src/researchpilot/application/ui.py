@@ -40,7 +40,8 @@ def request_run(payload: dict) -> tuple[dict, bytes, bytes]:
         response = client.post("/research", json=payload)
         if response.is_error:
             try:
-                message = _MESSAGES.get(response.json()["error"]["code"])
+                code = response.headers.get("X-ResearchPilot-Reason") or response.json()["error"]["code"]
+                message = _MESSAGES.get(code)
             except (ValueError, TypeError, KeyError):
                 message = None
             raise ClientError(message or f"The API returned HTTP {response.status_code}.")

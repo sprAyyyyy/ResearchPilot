@@ -126,7 +126,12 @@ def create_app(service: ResearchService | None = None) -> FastAPI:
         try:
             return await _on_connection(request, service, submission)
         except AcademicUnavailable as exc:
-            return _error(403, str(exc))
+            code = str(exc)
+            if code == "academic_disabled":
+                response = _error(422, "invalid_research_request")
+                response.headers["X-ResearchPilot-Reason"] = code
+                return response
+            return _error(403, code)
         except CapacityReached:
             return _error(429, "research_capacity_reached")
         except Exception:
