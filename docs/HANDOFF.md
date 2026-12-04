@@ -457,3 +457,77 @@ Ranks 2 and 3 had identical abstract text under distinct OpenAlex work IDs.
 The run used abstracts and included no academic relevance judgments. No paid API calls
 were made. Local full-profile Ruff and pytest exited 0 with 151 tests
 passed, zero skips, in 7.45 seconds.
+
+## Day 4 local MCP integration, 2026-12-04
+
+Remote `main` and the clean checkout matched
+`97b05527a06faa58b5969e1df967ce47a72a7187`. Before editing, locked lightweight
+pytest exited 0 with 117 passed and 34 skipped. Locked CPU `rag` plus
+`semantic` pytest exited 0 with 151 passed and zero skips.
+
+### Verification commands
+
+Use Python 3.12 and uv from the repository root. The Linux verification used
+Python 3.12.14, uv 0.13.9, and Torch 2.10.0+cpu. Run each profile's sync
+before its offline commands. The lightweight profile intentionally skips the
+MCP test module when the optional dependency is absent.
+
+```sh
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+uv sync --locked
+uv run --locked --offline ruff check .
+uv run --locked --offline pytest -q
+
+uv sync --locked --extra rag --extra semantic --extra mcp
+uv run --locked --offline --extra rag --extra semantic --extra mcp ruff check .
+uv run --locked --offline --extra rag --extra semantic --extra mcp pytest -q --junitxml=/tmp/researchpilot-day04-tests.xml
+uv run --locked --offline --extra rag --extra semantic --extra mcp python -m researchpilot.cli
+uv run --locked --offline --extra rag --extra semantic --extra mcp python -m researchpilot.rag_demo
+uv run --locked --offline --extra rag --extra semantic --extra mcp python -m researchpilot.mcp_integration.demo
+uv run --locked --offline --extra rag --extra semantic --extra mcp python -m researchpilot.mcp_integration.demo --agent
+```
+
+All commands exited 0. Lightweight pytest reported 117 passed and 35 skipped.
+The full suite reported 170 passed and zero skips, including 19 Day 4 cases.
+Day 1 completed with two model calls and one tool call. Day 3 validated three
+synthetic evidence spans from seven documents and seven chunks using the
+token-hash embedder. Day 4 completed with three fake model calls and two
+MCP tool calls, returning `Synthetic record fixture-2 (2024).` GitHub Actions
+now installs MCP in the complete CPU profile and requires zero skips.
+Hosted execution of the branch awaits an authorized push.
+
+### Observed protocol trace
+
+Both `mcp` and `mcp-types` were 2.3.0. The child advertised `tools`. Auto mode
+negotiated `2026-07-28`, and the explicit legacy test negotiated `2025-11-25`.
+Timings below are milliseconds from one locked protocol demo. Correlation IDs
+restart for each connection.
+
+| Process | ID | Wire method | Approved tool | Status | ms |
+|---|---:|---|---|---|---:|
+| Fixture | 1 | `server/discover` | | OK | 601.54 |
+| Fixture | 2 | `tools/list` | | OK | 1.41 |
+| Fixture | 3 | `tools/call` | `search_papers` | OK, 2 synthetic records | 2.11 |
+| Fixture | 4 | `tools/call` | `get_paper` | OK, `fixture-1` | 1.61 |
+| Negative probe | 3 | `tools/call` | | Unknown tool rejected | 1.64 |
+| Negative probe | 4 | `tools/call` | `search_papers` | Malformed arguments rejected | 1.09 |
+| Negative probe | 5 | `tools/call` | `get_paper` | Missing fixture returned tool error | 1.02 |
+| Academic preflight | 1 | `server/discover` | | Connection closed, no key forwarded | 625.70 |
+
+Fixture and negative-probe stdio contexts closed after 893.65 ms and 626.36 ms
+respectively. Subprocess tests independently asserted process return codes and
+stream cleanup, including after external cancellation and an unexpected
+server exit. A mock backend confirmed the quota check and successful cache
+reuse with actual stdio framing. No real model or OpenAlex requests ran.
+The agent demo exercises the existing function-call loop with `FakeModel`.
+No external MCP host was connected.
+
+### Owner review
+
+Proposed pull request **Day 4 — Read-only MCP server and agent client integration**.
+Base `main`, head `day/04-mcp-integration`. The change adds the optional SDK,
+a subprocess client and server, typed contract validation, an offline protocol
+and fake-agent demo, and a complete CPU CI gate. Review [the architecture](ARCHITECTURE.md)
+for remaining trust assumptions and [the learning note](learning/day-04.md)
+for the standalone commands and exercise. Reproduce the offline protocol demo
+and explain the schema-validation tradeoff before approving the next day.

@@ -149,3 +149,45 @@ index, choose a new index directory and ingest the original or refreshed
 paper records. Keep the old directory intact until the new index has been
 verified. Document, chunk and evidence identifiers remain stable for
 identical text and chunk boundaries.
+
+## Day 4 local MCP boundary
+
+The optional `mcp` extra installs the official Python SDK. The host opens
+`MCPAcademicProvider.connect()` and builds a local `ToolRegistry` with
+`registry_for`. The existing agent loop retains control of proposal IDs,
+attempt counts, runtime deadline and observations. MCP only carries
+`search_papers` and `get_paper` through a fixed isolated Python module over
+stdio. Discovery checks exact local input and output schemas before exposing
+the local registry to a model. The adapter uses the SDK session's tool call
+method to avoid automatic retries against altered contracts.
+
+The server reuses the registry's search and singleton validation and delegates
+to the fixture provider or authenticated OpenAlex provider. Search applies the
+existing request bounds and excludes confirmed retractions. Singleton lookup
+checks canonical identity and excludes retractions. The host registry also
+applies the research request's date scope to singleton results. Both boundaries
+validate the wire contract, which includes typed `Paper` records and explicit
+source labels. Academic mode sends a canonical OpenAlex entity URL instead of
+a third-party landing page. Its internal SQLite cache can write successful
+read results. The server exposes no cache mutation, ingestion or retrieval
+index tools. The in-process Day 3 retrieval and evidence integrity path
+continues through its existing registry configuration.
+
+The SDK owns subprocess teardown and provides protocol cancellation. The child
+inherits the SDK's OS environment allowlist and receives only the OpenAlex key
+in explicitly enabled academic mode. The academic HTTP client uses fixed
+provider endpoints and disables environment-derived HTTP configuration.
+The server permits one provider operation at a time, applies an eight-second
+tool deadline, uses zero HTTP retries, and reuses the existing free-tier
+quota check for searches. Traces contain no arguments, abstracts, URLs,
+server-provided messages or raw payloads.
+
+The process boundary assumes a trusted interpreter, installed package and
+local user. It is not an OS sandbox, and SDK stdio framing parses JSON before
+the application can apply payload limits. Tool text remains untrusted after
+validation. An allowlist limits the actions available to a model influenced by
+tool content, while semantic correctness and immunity to prompt injection
+require separate evaluation. Quota preflight cannot reserve spending across
+other processes sharing a key. Linux CPU tests exercise shutdown and mock
+academic mode. External hosts, real OpenAlex requests and other platforms
+were outside Day 4 verification.
