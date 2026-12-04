@@ -480,3 +480,96 @@ def test_registry_deadline_does_not_accept_late_evidence():
     result = asyncio.run(run())
     assert (result.status, result.model_calls, result.tool_calls) == ("deadline", 1, 1)
     assert not any("evidence spans" in entry for entry in result.trace)
+
+
+@pytest.mark.parametrize(("year_from", "year_to", "expected"), [
+    (2020, 2022, {"fixture-in", "fixture-upper"}),
+    (None, 2021, {"fixture-before", "fixture-in"}),
+    (2021, None, {"fixture-in", "fixture-upper", "fixture-after"}),
+    (None, None, {"fixture-before", "fixture-in", "fixture-upper", "fixture-after", "fixture-unknown"}),
+])
+def test_evidence_registry_inherits_year_bounds_and_excludes_retractions(store, year_from, year_to, expected):
+    base = SYNTHETIC_PAPERS[0]
+    papers = [
+        replace(base, paper_id=f"fixture-{name}", year=year, is_retracted=retracted)
+        for name, year, retracted in (
+            ("before", 2019, False), ("in", 2021, False), ("upper", 2022, None),
+            ("after", 2024, False), ("unknown", None, None), ("retracted", 2021, True),
+        )
+    ]
+    for paper in papers:
+        store.ingest(paper)
+    registry = ToolRegistry(evidence=store)
+    result = asyncio.run(registry.execute(
+        ToolCall("scope", RETRIEVE_NAME, json.dumps({
+            "query": "compass", "paper_ids": [paper.paper_id for paper in papers], "k": 10,
+        })),
+        ResearchRequest("Find evidence", year_from=year_from, year_to=year_to, max_papers=6),
+    ))
+    assert result.error is None
+    items = result.retrieval.evidence
+    assert {item.paper_id for item in items} == expected
+    provenance = {paper.paper_id: (paper.year, paper.is_retracted) for paper in papers}
+    for item in items:
+        assert (item.year, item.is_retracted) == provenance[item.paper_id]
+        assert store.validate_evidence(item)
+
+
+def test_metadata_refresh_invalidates_prior_evidence(store):
+    paper = replace(SYNTHETIC_PAPERS[0], year=2020, is_retracted=False)
+    store.ingest(paper)
+    old, = store.retrieve_evidence("compass", [paper.paper_id], 1).evidence
+    assert not store.validate_evidence(replace(old, year=2022))
+    assert not store.validate_evidence(replace(old, is_retracted=None))
+    store.ingest(replace(paper, is_retracted=True))
+    assert not store.validate_evidence(old)
+    assert store.retrieve_evidence("compass", [paper.paper_id], 1).evidence == ()
+
+
+def test_legacy_manifest_requires_explicit_rebuild(store, tmp_path):
+    with closing(sqlite3.connect(tmp_path / "sources.sqlite3")) as db:
+        db.execute("PRAGMA user_version = 0")
+    with pytest.raises(ValueError, match="fresh index directory"):
+        ChromaEvidenceStore(tmp_path, FakeEmbedding(), "synthetic")
+
+
+def test_retrieval_accepts_maximum_escaped_unicode_query_and_canonical_ids():
+    from researchpilot.retrieval import RetrievalResult
+
+    query = "😀" * 500
+    paper_ids = [f"fixture-{index:02d}" + "a" * 98 for index in range(20)]
+    escaped_ids = ",".join('"' + "".join(f"\\u{ord(char):04x}" for char in value) + '"' for value in paper_ids)
+    raw = '{"query":' + json.dumps(query) + ',"paper_ids":[' + escaped_ids + '],"k":10}'
+    assert len(raw) > 18000
+
+    class Backend:
+        corpus = "synthetic"
+
+        def retrieve_evidence(self, actual_query, actual_ids, actual_k):
+            assert (actual_query, actual_ids, actual_k) == (query, paper_ids, 10)
+            return RetrievalResult("synthetic", ())
+
+    result = asyncio.run(ToolRegistry(evidence=Backend()).execute(
+        ToolCall("unicode", RETRIEVE_NAME, raw), ResearchRequest("Find evidence", max_papers=20),
+    ))
+    assert result.error is None
+
+
+@pytest.mark.parametrize("raw", [
+    " " * 22001 + "{}",
+    '{"query":"ok","paper_ids":["fixture-compass"],"k":1',
+    '{"query":"ok","query":"duplicate","paper_ids":["fixture-compass"],"k":1}',
+    '{"query":"ok","paper_ids":["fixture-compass"],"k":1,"year_from":2020}',
+    r'{"query":"\ud800","paper_ids":["fixture-compass"],"k":1}',
+])
+def test_retrieval_rejects_invalid_serialized_arguments(raw):
+    class Backend:
+        corpus = "synthetic"
+
+        def retrieve_evidence(self, query, paper_ids, k):
+            pytest.fail("Invalid arguments reached the backend")
+
+    result = asyncio.run(ToolRegistry(evidence=Backend()).execute(
+        ToolCall("invalid", RETRIEVE_NAME, raw), ResearchRequest("Find evidence"),
+    ))
+    assert result.error == "invalid_arguments"

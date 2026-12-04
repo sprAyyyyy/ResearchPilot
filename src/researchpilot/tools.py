@@ -9,10 +9,12 @@ from dataclasses import dataclass
 from .academic import AcademicProvider, openalex_id
 from .documents import validate_paper_id
 from .retrieval import (
-    MAX_K, MAX_PAPER_IDS, MAX_QUERY_LENGTH, EvidenceBackend, RetrievalResult, validate_retrieval,
+    MAX_K, MAX_PAPER_IDS, MAX_QUERY_LENGTH, EvidenceBackend, RetrievalResult, evidence_in_scope, validate_retrieval,
 )
 from .schemas import Paper, ResearchRequest, ToolCall, ToolResult, validate_filters, validate_text
 
+# Allow 500 surrogate-pair escapes and 20 fully escaped canonical IDs, plus JSON syntax.
+MAX_EVIDENCE_ARGUMENTS = 22000
 RETRIEVE_NAME = "retrieve_evidence"
 SEARCH_NAME = "search_fixture_papers"
 SEARCH_SPEC = {
@@ -116,8 +118,8 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
-def _parse_object(raw: str) -> dict:
-    if len(raw) > 2048:
+def _parse_object(raw: str, *, limit: int = 2048) -> dict:
+    if len(raw) > limit:
         raise ValueError("Arguments exceed size limit")
     fields = json.loads(raw, object_pairs_hook=_unique_fields)
     if not isinstance(fields, dict):
@@ -186,26 +188,33 @@ class ToolRegistry:
             ):
                 raise ValueError("Evidence backend does not match registry mode")
 
-            async def retrieve(args: EvidenceArguments) -> RetrievalResult:
-                result = await asyncio.to_thread(evidence.retrieve_evidence, args.query, args.paper_ids, args.k)
+            async def retrieve(parsed: tuple[EvidenceArguments, ResearchRequest]) -> RetrievalResult:
+                args, request = parsed
+                bounds = {}
+                if request.year_from is not None or request.year_to is not None:
+                    bounds = {"year_from": request.year_from, "year_to": request.year_to}
+                result = await asyncio.to_thread(
+                    evidence.retrieve_evidence, args.query, args.paper_ids, args.k, **bounds,
+                )
                 if (
                     result.corpus != corpus or len(result.evidence) > args.k
                     or any(
                         item.corpus != corpus or item.paper_id not in args.paper_ids
                         or (item.provider, item.access_level) != expected_labels
+                        or not evidence_in_scope(item.year, item.is_retracted, request.year_from, request.year_to)
                         for item in result.evidence
                     )
                 ):
                     raise ValueError("Evidence result escaped the selected scope")
                 return result
 
-            def parse_evidence(raw: str, request: ResearchRequest) -> EvidenceArguments:
-                args = EvidenceArguments(**_parse_object(raw))
+            def parse_evidence(raw: str, request: ResearchRequest) -> tuple[EvidenceArguments, ResearchRequest]:
+                args = EvidenceArguments(**_parse_object(raw, limit=MAX_EVIDENCE_ARGUMENTS))
                 if len(args.paper_ids) > request.max_papers:
                     raise ValueError("Selection exceeds the request paper budget")
                 for paper_id in args.paper_ids:
                     validate_paper_id(paper_id, corpus)
-                return args
+                return args, request
 
             source = "synthetic_fixture" if synthetic else "openalex"
             self._register(_retrieval_spec(synthetic), parse_evidence, retrieve, source)

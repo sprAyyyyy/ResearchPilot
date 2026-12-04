@@ -131,3 +131,18 @@ document revision changes when only the last sentence changes.
    bytes against the recorded source. With the IDs and offsets it detects
    stale or altered quotes. It cannot establish authorship, correctness,
    or entailment of a new claim.
+
+### Review exercise — Scope and escaped arguments
+
+Try retrieving a paper whose publication year is outside the request
+bounds alongside an eligible paper with similar text. Trace the year
+from `Paper` through `SourceDocument` and confirm the out-of-scope paper
+is excluded before Chroma ranks the candidates. An undated paper is
+eligible with no year filter. A confirmed retraction excludes it even
+without year filters. A nullable retraction flag communicates uncertainty.
+
+JSON can represent a single emoji with two six-character escape sequences.
+The registry therefore checks the transport size and decoded character
+count separately. Try serializing the same query with and without
+`ensure_ascii` and inspect both sizes. The two accepted payloads should
+decode to the same query.

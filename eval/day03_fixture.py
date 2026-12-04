@@ -1,10 +1,12 @@
 """Development-only retrieval check with frozen evidence labels."""
 
+import argparse
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
-from researchpilot.embeddings import FakeEmbedding
+from researchpilot.embeddings import FakeEmbedding, MiniLMEmbedding
 from researchpilot.rag_demo import SYNTHETIC_PAPERS
 from researchpilot.retrieval import ChromaEvidenceStore
 
@@ -26,13 +28,23 @@ CASES = (
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-cache", type=Path, help="Local pinned MiniLM snapshot cache")
+    args = parser.parse_args()
+    start = perf_counter()
+    embedding = FakeEmbedding() if args.model_cache is None else MiniLMEmbedding(args.model_cache)
+    model_seconds = perf_counter() - start
     with TemporaryDirectory(prefix="researchpilot-fixture-") as path:
-        store = ChromaEvidenceStore(Path(path), FakeEmbedding(), "synthetic")
+        start = perf_counter()
+        store = ChromaEvidenceStore(Path(path), embedding, "synthetic")
         chunk_count = sum(len(store.ingest(paper)) for paper in SYNTHETIC_PAPERS)
+        index_seconds = perf_counter() - start
         paper_ids = [paper.paper_id for paper in SYNTHETIC_PAPERS]
         cases = []
         for query, gold in CASES:
+            start = perf_counter()
             result = store.retrieve_evidence(query, paper_ids, 5)
+            query_seconds = perf_counter() - start
             assert all(store.validate_evidence(item) for item in result.evidence)
             predictions = [item.evidence_id for item in result.evidence]
             matched = gold.intersection(predictions)
@@ -40,11 +52,15 @@ def main() -> None:
             cases.append({
                 "query": query, "relevant": sorted(gold), "predictions": predictions,
                 "matched": len(matched), "denominator": len(gold),
+                "query_seconds": query_seconds, "paper_ranking": [item.paper_id for item in result.evidence],
                 "recall_at_5": len(matched) / len(gold),
                 "reciprocal_rank_at_5": 0 if first is None else 1 / first,
             })
         print(json.dumps({
-            "mode": "synthetic deterministic token hash",
+            "mode": "synthetic deterministic token hash" if args.model_cache is None else "synthetic pretrained MiniLM",
+            "model": embedding.identity.model, "revision": embedding.identity.revision,
+            "model_setup_seconds": model_seconds, "index_seconds": index_seconds,
+            "query_seconds_total": sum(case["query_seconds"] for case in cases),
             "documents": len(paper_ids), "chunks": chunk_count, "query_count": len(cases),
             "recall_at_5_macro": sum(case["recall_at_5"] for case in cases) / len(cases),
             "recall_at_5_micro": sum(case["matched"] for case in cases) / sum(

@@ -34,3 +34,12 @@
   dimension, tokenizer capacity, chunk configuration and corpus partition
   vector collections. Abstract-specific rights remain unknown unless
   provided explicitly. Fixture labels are maintained end to end.
+- D020: Carry publication year and retraction status into source and evidence
+  provenance. Apply inclusive request year bounds before ranking and omit
+  undated papers when a bound is present. Confirmed retractions are always
+  excluded. Preserve unknown retraction status. Rebuild legacy source
+  manifests in a new index directory and preserve text-derived IDs.
+- D021: Bound evidence tool JSON at 22,000 serialized characters to cover
+  escaped non-BMP queries and fully escaped canonical IDs. The decoded
+  limits and strict object validation still apply. Other tool parsers keep
+  the original 2,048-character limit.

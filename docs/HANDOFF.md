@@ -318,3 +318,49 @@ process reopened the Chroma index, resolved the compass excerpt at
 `[0, 54)`, and independently recomputed its matching SHA-256.
 The fixture's original labels were preserved. Macro Recall@5 was 2/3,
 micro Recall@5 was 4/5, and MRR@5 was 2/3.
+
+### Independent review follow-up
+
+The evidence tool now applies the request's inclusive year bounds before
+ranking. Undated sources are excluded if either bound is set. Confirmed
+retractions are always excluded and old evidence becomes invalid when
+the active source is marked retracted. Unknown retraction status remains
+nullable. The source manifest version is 2. Rebuild a legacy index into
+a fresh directory by re-ingesting its papers. The prior directory is
+preserved and text-derived evidence IDs remain stable. The evidence
+tool accepts up to 22,000 serialized characters while retaining its
+original decoded query and paper limits. Duplicate, unknown, malformed,
+and oversized arguments are rejected.
+
+The locked lightweight rerun reported 117 passed and 34 optional skips.
+The full CPU rerun reported 151 passed with zero skips, preserving the
+139 reviewed cases. Sync, Ruff, pytest, the Day 1 offline demo and the
+synthetic RAG demo all exited 0.
+
+The authorized, anonymous HEAD request for the pinned safetensors file
+ended with proxy CONNECT 403 at `huggingface.co`. Cloud reported a current
+enforced restricted policy and that hostname was absent from the effective
+allowlist. No redirect hostname was reached and no model files were
+downloaded. Pretrained evaluation and the dependent OpenAlex semantic
+demonstration remain unrun. The existing generated test-weight test passed
+with the actual Sentence Transformers library.
+
+The frozen token-hash fixture retained all seven documents, seven chunks
+and three cases. Its ranked outputs matched the table above. Macro recall
+and MRR at 5 were 2/3, and micro recall at 5 was 4/5. A single local run
+spent 1.051 seconds initializing and populating the index and 13.64 ms
+across three queries (4.00, 4.65 and 4.99 ms). Query timing includes
+embedding and Chroma retrieval and excludes the post-query evidence
+verification. This is a small development experiment.
+
+Once the authorized pinned cache is available, run the same evaluation
+with its original labels and queries:
+
+```sh
+HF_HUB_OFFLINE=1 uv run --locked --offline --extra rag --extra semantic \
+  python eval/day03_fixture.py --model-cache .cache/hf
+```
+
+The evaluator reports model setup, index build and per-query timings with
+ranked evidence IDs. Use the explicit OpenAlex demo above for a separate
+free-tier academic abstract run.

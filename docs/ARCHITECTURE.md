@@ -132,3 +132,20 @@ source and excerpt hashes and chunk identity, and checks the exact source
 slice and recorded provenance. Rank and score describe a retrieval run.
 These checks establish source-span integrity. Claim support requires a
 separate assessment of meaning, scope and context.
+
+### Evidence scope and manifest compatibility
+
+The evidence tool inherits the enclosing research request's inclusive date
+bounds. Scope is applied to current manifest entries before vector ranking,
+and the registry checks the returned results. An unknown publication year
+is eligible when neither date bound is present. A confirmed retraction
+always excludes a paper from retrieval and invalidates previously issued
+evidence. Unknown retraction status remains nullable and is not a claim
+that the paper was cleared. Source documents and evidence carry both
+fields, and evidence verification compares them with the active manifest.
+
+The source manifest uses SQLite schema version 2. To rebuild a legacy
+index, choose a new index directory and ingest the original or refreshed
+paper records. Keep the old directory intact until the new index has been
+verified. Document, chunk and evidence identifiers remain stable for
+identical text and chunk boundaries.
