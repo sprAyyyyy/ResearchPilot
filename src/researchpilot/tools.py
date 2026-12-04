@@ -13,7 +13,7 @@ from .retrieval import (
     MAX_K, MAX_PAPER_IDS, MAX_QUERY_LENGTH, EvidenceBackend, RetrievalResult, evidence_in_scope, validate_retrieval,
 )
 from .schemas import (
-    Paper, ResearchRequest, SourceIneligible, SourceIssue, ToolCall, ToolResult, validate_filters, validate_text,
+    FatalAcademicError, Paper, ResearchRequest, SourceIneligible, SourceIssue, ToolCall, ToolResult, validate_filters, validate_text,
 )
 
 # Allow 250 surrogate-pair escapes, escaped keys, filters and JSON syntax.
@@ -303,6 +303,8 @@ class ToolRegistry:
             if isinstance(result, RetrievalResult):
                 return ToolResult(call.call_id, source=source, retrieval=result)
             return ToolResult(call.call_id, result, source=source)
+        except FatalAcademicError as exc:
+            return ToolResult(call.call_id, error=exc.code, source=source)
         except SourceIneligible as exc:
             return ToolResult(call.call_id, error="tool_failure", source=source, source_issue=exc.issue)
         except Exception:

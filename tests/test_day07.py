@@ -331,3 +331,128 @@ def test_openalex_run_preflight_checks_all_pages_and_singleton_price(remaining, 
                 with pytest.raises(OpenAlexError, match=expected):
                     await provider.preflight_free_run(12)
     asyncio.run(run())
+
+
+@pytest.mark.skipif(find_spec("fastapi") is None, reason="requires full application dependencies")
+@pytest.mark.parametrize(("scenario", "attempt_status", "sent"), [
+    ("failure", "failed", 1), ("missing_usage", "response", 1), ("timeout", "timeout", 1),
+    ("cancel", "cancelled", 1), ("write_before", None, 0), ("write_after", "unresolved", 1),
+    ("interrupted", "unresolved", 0),
+])
+def test_durable_model_attempt_journal(tmp_path, monkeypatch, scenario, attempt_status, sent):
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+    from decimal import Decimal
+
+    from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, AcademicUnavailable, LiveApproval, Price
+    from researchpilot.config import load_settings
+
+    today = date.today()
+    price = Price(APPROVED_MODEL, Decimal("0.75"), Decimal("4.50"), today)
+    grant = LiveApproval(
+        "openai", APPROVED_MODEL, frozenset({"Topic"}), 2, 8, 60_000, 65_536, 2048,
+        Decimal("0.94"), price, today, 49, today,
+    )
+    settings = load_settings({
+        "LLM_PROVIDER": "openai", "LLM_MODEL": APPROVED_MODEL,
+        "OPENAI_API_KEY": "model-placeholder", "OPENALEX_API_KEY": "paper-placeholder",
+    })
+    journal = tmp_path / "grant.sqlite3"
+    AcademicAccess.initialize_journal(journal)
+    access = AcademicAccess(grant, settings, tmp_path, journal=journal)
+    meter = access.reserve("Topic", run_id="known-run")
+    requests = []
+
+    async def respond(_request):
+        requests.append(1)
+        if scenario == "timeout":
+            raise httpx.ReadTimeout("private provider body")
+        if scenario == "cancel":
+            raise asyncio.CancelledError
+        if scenario == "failure":
+            return httpx.Response(500, text="private provider body")
+        return chat_response("answer", model=APPROVED_MODEL)
+
+    def unavailable(*_args):
+        raise AcademicUnavailable("academic_journal_unavailable")
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            model = OpenAIProvider(
+                client, APPROVED_MODEL, "model-placeholder", before_request=meter.before_request,
+                observe_usage=meter.observe_usage, on_outcome=meter.finish_attempt,
+            )
+            if scenario == "missing_usage":
+                assert (await model.complete((ResearchRequest("Topic"),))).answer == "answer"
+            elif scenario == "cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await model.complete((ResearchRequest("Topic"),))
+            else:
+                with pytest.raises(ProviderError):
+                    await model.complete((ResearchRequest("Topic"),))
+                if scenario.startswith("write_"):
+                    with pytest.raises(ProviderError, match="audit unavailable"):
+                        await model.complete((ResearchRequest("Topic"),))
+
+    if scenario == "write_before":
+        monkeypatch.setattr(access, "start_attempt", unavailable)
+    if scenario == "write_after":
+        monkeypatch.setattr(access, "record_attempt", unavailable)
+    if scenario == "interrupted":
+        meter.before_request()
+    else:
+        asyncio.run(exercise())
+    assert len(requests) == sent
+    with closing(sqlite3.connect(journal)) as db:
+        assert db.execute("SELECT run_id, status FROM run_audit").fetchone() == ("known-run", "unresolved")
+        assert db.execute("SELECT reserved FROM approval").fetchone() == ("0.466944",)
+        row = db.execute(
+            "SELECT ordinal, model, tier, reserved_usd, status, input_tokens, output_tokens FROM attempt_audit",
+        ).fetchone()
+        assert row == ((1, APPROVED_MODEL, "default", "0.058368", attempt_status, None, None)
+                       if attempt_status else None)
+    reconstructed = AcademicAccess(grant, settings, tmp_path, journal=journal, second_run_approved=True)
+    with pytest.raises(AcademicUnavailable, match="approval_suspended"):
+        reconstructed.reserve("Topic")
+
+
+def test_imported_self_attestation_never_validates_fabricated_snapshot():
+    import hashlib
+    import runpy
+
+    runner = runpy.run_path("eval/run_dev.py")
+    cases, _ = runner["load_dataset"]()
+    case = cases[0]
+    identifier = case["expected_evidence_ids"][0]
+    excerpt = "Unpublished invented citation"
+    row = {
+        "case_id": case["case_id"], "condition": "frozen_model", "status": "complete",
+        "corpus_id": case["corpus"], "accepted_ledger": True,
+        "report": {
+            "status": "complete",
+            "findings": [{"claim_id": "sample", "evidence_ids": [identifier]}],
+            "references": [{"paper_id": "fixture-1"}],
+            "evidence": [{
+                "paper_id": "fixture-1", "evidence_id": identifier, "excerpt": excerpt,
+                "content_sha256": hashlib.sha256(excerpt.encode()).hexdigest(), "start": 0, "end": len(excerpt),
+            }],
+        },
+        "pre_verification_rejections": [{"claims": 2, "citations": 3}],
+    }
+    results, _ = runner["score"]([case], [row])
+    assert results["citation_validity"]["value"] is None
+    assert results["citation_internal_consistency"]["value"] == 1
+    assert results["citation_runtime_attested"]["value"] is None
+    assert results["pre_verification_rejections"]["citation_attempts_in_rejected_batches"] == 3
+    results, _ = runner["score"]([case], [row], snapshot=lambda _evidence: False)
+    assert results["citation_validity"]["value"] == 0
+    assert results["semantic_support"]["value"] == 0
+    if all(find_spec(module) is not None for module in ("chromadb", "mcp")):
+        with runner["trusted_synthetic_snapshot"]() as snapshot:
+            results, _ = runner["score"]([case], [row], snapshot=snapshot)
+        assert results["citation_validity"]["value"] == 0
+    with pytest.raises(ValueError, match="corpus"):
+        runner["score"]([case], [row | {"corpus_id": "different"}])
+    with pytest.raises(ValueError, match="status"):
+        runner["score"]([case], [row | {"status": "invented"}])

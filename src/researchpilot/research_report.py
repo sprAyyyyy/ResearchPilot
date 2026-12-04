@@ -6,14 +6,14 @@ from typing import Literal
 
 from .documents import stable_id
 from .retrieval import Evidence
-from .schemas import SourceIssue
+from .schemas import AcademicFatalCode, SourceIssue
 from .tools import SearchArguments
 
 AssessmentSource = Literal["scripted", "model", "manual"]
 Assessment = Literal["supported", "insufficient", "conflicting"]
 Termination = Literal[
     "sufficient", "search_limit", "model_limit", "tool_limit", "deadline",
-    "provider_error", "invalid_plan", "invalid_assessment", "duplicate_call_id", "recursion_limit",
+    AcademicFatalCode, "provider_error", "invalid_plan", "invalid_assessment", "duplicate_call_id", "recursion_limit",
 ]
 
 

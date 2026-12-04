@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from uuid import uuid4
 
 from ..config import Settings
 from ..providers import ProviderError
@@ -92,7 +93,23 @@ class AcademicAccess:
         ]
         return hashlib.sha256(json.dumps(terms, ensure_ascii=False).encode()).hexdigest()
 
-    def reserve(self, question: str) -> "ModelMeter":
+    @staticmethod
+    def _audit_schema(connection: sqlite3.Connection) -> None:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS run_audit (
+                run_id TEXT PRIMARY KEY, authorization_id TEXT NOT NULL, ordinal INTEGER NOT NULL UNIQUE,
+                reserved_usd TEXT NOT NULL, status TEXT NOT NULL, reason TEXT
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS attempt_audit (
+                run_id TEXT NOT NULL, ordinal INTEGER NOT NULL, model TEXT NOT NULL, tier TEXT NOT NULL,
+                reserved_usd TEXT NOT NULL, status TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER,
+                PRIMARY KEY (run_id, ordinal)
+            )
+        """)
+
+    def reserve(self, question: str, *, run_id: str | None = None) -> "ModelMeter":
         grant = self.approval
         price = grant.price
         if price is None or price.model != grant.model or price.source != PRICING_URL or price.service_tier != "default" or not (
@@ -117,7 +134,9 @@ class AcademicAccess:
             raise AcademicUnavailable("academic_credentials_required")
         if grant.input_bound_verified_on is None or not date.min < grant.input_bound_verified_on <= date.today():
             raise AcademicUnavailable("academic_input_bound_unverified")
-        reserve = price.cost(grant.input_token_bound, grant.output_tokens) * grant.attempts_per_run
+        pending_cost = price.cost(grant.input_token_bound, grant.output_tokens)
+        reserve = pending_cost * grant.attempts_per_run
+        run_id = run_id or uuid4().hex
         if not grant.budget_usd.is_finite():
             raise AcademicUnavailable("academic_budget_insufficient")
         try:
@@ -143,12 +162,59 @@ class AcademicAccess:
                 new_reserve = Decimal(reserved) + reserve
                 if new_reserve > grant.budget_usd:
                     raise AcademicUnavailable("academic_budget_insufficient")
+                self._audit_schema(connection)
+                connection.execute(
+                    "INSERT INTO run_audit VALUES (?, ?, ?, ?, 'unresolved', NULL)",
+                    (run_id, terms, runs + 1, str(reserve)),
+                )
                 connection.execute(
                     "UPDATE approval SET runs=runs+1, reserved=?, active=1 WHERE id=1", (str(new_reserve),),
                 )
         except sqlite3.Error:
             raise AcademicUnavailable("academic_journal_unavailable") from None
-        return ModelMeter(grant, price, self.suspend)
+        return ModelMeter(grant, price, self.suspend, access=self, run_id=run_id)
+
+    def start_attempt(self, run_id: str, ordinal: int, price: Price, reserved: Decimal) -> None:
+        self._update(
+            """INSERT INTO attempt_audit
+               SELECT ?, ?, ?, ?, ?, 'unresolved', NULL, NULL
+               WHERE EXISTS (SELECT 1 FROM run_audit JOIN approval ON approval.id=1
+                 WHERE run_id=? AND run_audit.status='unresolved' AND active=1 AND suspended=0
+                   AND run_audit.ordinal=approval.runs)""",
+            (run_id, ordinal, price.model, price.service_tier, str(reserved), run_id),
+        )
+
+    def record_attempt(
+        self, run_id: str, ordinal: int, status: str,
+        tokens: tuple[int | None, int | None] = (None, None),
+    ) -> None:
+        self._update(
+            """UPDATE attempt_audit SET status=?,
+               input_tokens=COALESCE(?, input_tokens), output_tokens=COALESCE(?, output_tokens)
+               WHERE run_id=? AND ordinal=? AND status='unresolved'""",
+            (status, *tokens, run_id, ordinal),
+        )
+
+    def record_usage(self, run_id: str, ordinal: int, prompt: int, completion: int) -> None:
+        self.record_attempt(run_id, ordinal, "unresolved", (prompt, completion))
+
+    def finish_run(self, run_id: str, status: str, reason: str, *, locked: bool) -> None:
+        try:
+            with closing(self._connect()) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+                changed = connection.execute(
+                    "UPDATE run_audit SET status=?, reason=? WHERE run_id=? AND status='unresolved'",
+                    (status, reason, run_id),
+                )
+                if changed.rowcount != 1:
+                    raise AcademicUnavailable("academic_journal_unavailable")
+                if not locked:
+                    connection.execute(
+                        "UPDATE approval SET active=0 WHERE runs=(SELECT ordinal FROM run_audit WHERE run_id=?)",
+                        (run_id,),
+                    )
+        except sqlite3.Error:
+            raise AcademicUnavailable("academic_journal_unavailable") from None
 
     def finish(self) -> None:
         self._update("UPDATE approval SET active=0 WHERE id=1")
@@ -156,16 +222,20 @@ class AcademicAccess:
     def suspend(self) -> None:
         self._update("UPDATE approval SET suspended=1 WHERE id=1")
 
-    def _update(self, statement: str) -> None:
+    def _update(self, statement: str, values=()) -> None:
         try:
             with closing(self._connect()) as connection, connection:
-                connection.execute(statement)
+                if connection.execute(statement, values).rowcount != 1:
+                    raise AcademicUnavailable("academic_journal_unavailable")
         except sqlite3.Error:
             raise AcademicUnavailable("academic_journal_unavailable") from None
 
 
 class ModelMeter:
-    def __init__(self, grant: LiveApproval, price: Price, suspend: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self, grant: LiveApproval, price: Price, suspend: Callable[[], None] | None = None,
+        *, access: AcademicAccess | None = None, run_id: str | None = None,
+    ) -> None:
         self.grant = grant
         self.price = price
         self.attempts = 0
@@ -174,11 +244,30 @@ class ModelMeter:
         self.completion_tokens = 0
         self.bound_exceeded = False
         self._suspend = suspend
+        self._access = access
+        self.run_id = run_id
+        self.audit_failed = False
 
     def before_request(self) -> None:
         if self.bound_exceeded or self.attempts >= self.grant.attempts_per_run:
             raise ProviderError("Model authorization limit")
+        if self._access:
+            reserve = self.price.cost(self.grant.input_token_bound, self.grant.output_tokens)
+            self._audit(self._access.start_attempt, self.run_id, self.attempts + 1, self.price, reserve)
         self.attempts += 1
+
+    def _audit(self, callback, *args) -> None:
+        if self.audit_failed:
+            raise ProviderError("Model audit unavailable")
+        try:
+            callback(*args)
+        except AcademicUnavailable:
+            self.audit_failed = True
+            raise ProviderError("Model audit unavailable") from None
+
+    def finish_attempt(self, status: str) -> None:
+        if self._access:
+            self._audit(self._access.record_attempt, self.run_id, self.attempts, status)
 
     def observe_usage(self, usage: object) -> None:
         if not isinstance(usage, dict):
@@ -189,6 +278,8 @@ class ModelMeter:
         prompt, completion, total = counts
         if total != prompt + completion:
             return
+        if self._access:
+            self._audit(self._access.record_usage, self.run_id, self.attempts, prompt, completion)
         self.reported_attempts += 1
         self.prompt_tokens += prompt
         self.completion_tokens += completion

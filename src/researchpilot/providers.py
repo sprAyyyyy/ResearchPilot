@@ -137,6 +137,7 @@ class OpenAIProvider:
         before_request: Callable[[], None] | None = None,
         observe_usage: Callable[[object], None] | None = None,
         on_configuration_error: Callable[[], None] | None = None,
+        on_outcome: Callable[[str], None] | None = None,
     ) -> None:
         if (
             not 1 <= max_output_tokens <= 16_384 or not 1 <= max_input_bytes <= 262_144
@@ -152,6 +153,7 @@ class OpenAIProvider:
         self._before_request = before_request
         self._observe_usage = observe_usage
         self._on_configuration_error = on_configuration_error
+        self._on_outcome = on_outcome
         self._client = client
         self._model = model
         self._api_key = api_key
@@ -193,7 +195,7 @@ class OpenAIProvider:
                 tools=tools, parallel_tool_calls=False,
                 tool_choice=self._first_choice if len(messages) == 1 else self._choice,
             )
-        return _decode_reply(await self._request(payload))
+        return await self._request(payload)
 
     async def structured(self, instructions: str, content: dict, name: str, schema: dict) -> str:
         payload = {
@@ -209,12 +211,12 @@ class OpenAIProvider:
                 "json_schema": {"name": name, "strict": True, "schema": schema},
             },
         }
-        reply = _decode_reply(await self._request(payload))
+        reply = await self._request(payload, structured=True)
         if reply.calls or reply.answer is None:
             raise ProviderError("Expected structured response")
         return reply.answer
 
-    async def _request(self, payload: dict) -> bytes:
+    async def _request(self, payload: dict, *, structured: bool = False) -> ModelReply:
         if self._service_tier is not None:
             payload["service_tier"] = self._service_tier
         try:
@@ -225,34 +227,58 @@ class OpenAIProvider:
             raise ProviderError("Model context exceeds size limit")
         if self._before_request is not None:
             self._before_request()
-        response_body = bytearray()
+        status = "failed"
         try:
-            async with asyncio.timeout(self._timeout), self._client.stream(
-                "POST", OPENAI_ENDPOINT,
-                headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
-                content=body,
-                timeout=self._timeout,
-                follow_redirects=False,
-            ) as response:
-                response.raise_for_status()
-                async for chunk in response.aiter_bytes(chunk_size=8192):
-                    response_body.extend(chunk)
-                    if len(response_body) > 131_072:
-                        raise ProviderError("Model response exceeds size limit")
-        except (httpx.HTTPError, TimeoutError):
+            response_body = await self._send(body)
+            if self._observe_usage is not None:
+                try:
+                    value = json.loads(response_body)
+                except (ValueError, RecursionError):
+                    value = None
+                envelope = value if isinstance(value, dict) else {}
+                self._observe_usage(envelope.get("usage"))
+                identity = envelope.get("model")
+                if isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", identity):
+                    self.reported_model = identity
+                if self._service_tier is not None and (
+                    envelope.get("service_tier") != self._service_tier or identity != self.model
+                ):
+                    if self._on_configuration_error is not None:
+                        self._on_configuration_error()
+                    raise ProviderError("Model identity or service tier did not match the approval")
+            reply = _decode_reply(response_body)
+            if structured and (reply.calls or reply.answer is None):
+                raise ProviderError("Expected structured response")
+            status = "response"
+            return reply
+        except (httpx.TimeoutException, TimeoutError):
+            status = "timeout"
             raise ProviderError("Model request failed") from None
-        if self._observe_usage is not None:
-            try:
-                value = json.loads(response_body)
-            except (ValueError, RecursionError):
-                value = None
-            self._observe_usage(value.get("usage") if isinstance(value, dict) else None)
-            reported_tier = value.get("service_tier") if isinstance(value, dict) else None
-            identity = value.get("model") if isinstance(value, dict) else None
-            if isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", identity):
-                self.reported_model = identity
-            if self._service_tier is not None and (reported_tier != self._service_tier or identity != self.model):
-                if self._on_configuration_error is not None:
-                    self._on_configuration_error()
-                raise ProviderError("Model identity or service tier did not match the approval")
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        except httpx.HTTPError:
+            raise ProviderError("Model request failed") from None
+        finally:
+            if self._on_outcome is not None:
+                try:
+                    self._on_outcome(status)
+                except ProviderError:
+                    if status != "cancelled":
+                        raise
+
+    async def _send(self, body: bytes) -> bytes:
+        response_body = bytearray()
+        async with asyncio.timeout(self._timeout), self._client.stream(
+            "POST", OPENAI_ENDPOINT,
+            headers={"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"},
+            content=body,
+            timeout=self._timeout,
+            follow_redirects=False,
+        ) as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes(chunk_size=8192):
+                response_body.extend(chunk)
+                if len(response_body) > 131_072:
+                    raise ProviderError("Model response exceeds size limit")
         return bytes(response_body)

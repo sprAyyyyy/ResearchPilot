@@ -118,3 +118,18 @@ missing objective, missing usage and charged estimate remain visible.
 5. **Why freeze across splits by paper family?** Reusing closely related
    questions or sources can leak development choices into held-out scores.
    Stable IDs, corpus snapshots and independent labels make review reproducible.
+
+## Independent review follow-up
+
+A recoverable search failure can inform the investigator's next move.
+Confirmed authentication, quota and paid-usage failures now reach
+deterministic report composition directly. The review regression exercises
+the production preflight in a real stdio child with mock upstream HTTP,
+and checks that the model receives no further requests.
+
+A pre-send journal row is a durable reservation and can remain unresolved
+if the process stops between recording and transmission. Response status
+and reported token counts support reconciliation without storing content.
+The evaluator separately records whether a citation is internally
+consistent, locally attested and independently matched to frozen source
+text. A valid self-generated hash only supports internal consistency.

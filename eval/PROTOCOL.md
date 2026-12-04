@@ -40,3 +40,20 @@ in UTF-8. It maps case IDs under `cases` to adjudications for task success,
 abstention, semantic support by claim ID, and tool/safety annotations when
 available. Missing adjudications are visible in metric coverage. Scientific
 labels cannot be assigned to provisional records through the review file.
+
+## Independent-review scoring contract
+
+The evaluator distinguishes internal citation consistency, local runtime
+attestation and independent matching to a trusted frozen source snapshot.
+Only the in-process runner can supply local runtime attestation. Imported
+bundles bind the prediction-file SHA-256 to the dataset, condition,
+repository revision and corpus metadata. The current synthetic corpus
+is reconstructed from manifest-checked source definitions and verified with
+the source ledger. No trusted academic source snapshot is available. A
+self-declared accepted ledger cannot grant source or runtime credit.
+Report rows retain incomplete, failed, excluded and missing outcomes.
+Final published claim support and pre-verification batch diagnostics have
+different denominators. Counts from rejected batches retain the claims
+and citation attempts, without reproducing rejected text. Counts from
+imported diagnostics are explicitly unverified. Latency uses nearest rank
+among timed attempts and includes application startup and cleanup.

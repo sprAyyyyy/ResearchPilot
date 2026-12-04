@@ -54,9 +54,22 @@ def main() -> None:
             journal=journal, second_run_approved=args.second_run_approved, expected_run=args.run,
         )
         args.output.mkdir(mode=0o700, parents=False, exist_ok=False)
-        result = asyncio.run(ResearchService(academic=access).research(
-            ResearchRequest(QUESTIONS[args.run - 1]), "academic",
-        ))
+        try:
+            result = asyncio.run(ResearchService(academic=access).research(
+                ResearchRequest(QUESTIONS[args.run - 1]), "academic",
+            ))
+        except (Exception, KeyboardInterrupt) as exc:
+            try:
+                (args.output / "failure.json").write_text(json.dumps({
+                    "operator_run": args.run,
+                    "status": "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed",
+                    "reason": str(exc) if isinstance(exc, AcademicUnavailable) else "service_failure",
+                }) + "\n", encoding="utf-8")
+            except OSError:
+                pass  # The journal remains authoritative if the output directory is unavailable.
+            if isinstance(exc, AcademicUnavailable):
+                raise
+            parser.exit(1, "Academic execution did not produce a validated report\n")
         (args.output / "run.json").write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
         (args.output / "report.json").write_text(result.run.report.to_json(), encoding="utf-8")
         (args.output / "report.md").write_bytes(markdown(result))

@@ -16,10 +16,14 @@ from .agent import RunBudget
 from .config import Settings
 from .documents import ingest_abstract
 from .local_work import local_work
+from .model_research import AssessmentRejected
 from .providers import ModelProvider
 from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
 from .retrieval import ChromaEvidenceStore, Evidence, RetrievalResult, evidence_in_scope
-from .schemas import InvestigationContext, Message, Paper, ResearchRequest, SourceIssue, ToolCall, ToolResult, validate_text
+from .schemas import (
+    ACADEMIC_FATAL_CODES, InvestigationContext, Message, Paper, ResearchRequest, SourceIssue, ToolCall, ToolResult,
+    validate_text,
+)
 from .tools import (
     RETRIEVE_NAME, SEARCH_NAME, SearchArguments, ToolRegistry,
     parse_canonical_lookup, parse_evidence_arguments, parse_search_arguments,
@@ -54,6 +58,8 @@ class TraceEvent:
     elapsed_ms: float
     tool: str | None = None
     evidence_ids: tuple[str, ...] = ()
+    rejected_batch: tuple[int, int] | None = None
+    assessed_batch: tuple[int, int] | None = None
 
 
 class ResearchState(TypedDict):
@@ -108,9 +114,9 @@ class _Context:
         return Usage(budget.model_calls, budget.tool_calls, budget.search_rounds)
 
 
-def _record(state, context, node, status, started, *, tool=None, ids=(), **updates):
+def _record(state, context, node, status, started, *, tool=None, ids=(), rejected_batch=None, assessed_batch=None, **updates):
     usage = context.usage
-    event = TraceEvent(node, status, usage, round((monotonic() - started) * 1000, 2), tool, ids)
+    event = TraceEvent(node, status, usage, round((monotonic() - started) * 1000, 2), tool, ids, rejected_batch, assessed_batch)
     return {"usage": usage, "trace": (*state["trace"], event), **updates}
 
 
@@ -337,6 +343,7 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     return _record(
         state, context, "tool_execution", issue.status if issue is not None else result.error or "ok", started,
         tool=name, ids=tuple(item.evidence_id for item in verified),
+        termination=result.error if result.error in ACADEMIC_FATAL_CODES else None,
         pending=tuple(remaining), search_history=history,
         observations=(*state["observations"], result), messages=(*state["messages"], result),
         errors=(*state["errors"], result.error) if result.error else state["errors"], **updates,
@@ -386,6 +393,12 @@ async def verifier(state: ResearchState, runtime: Runtime[_Context]):
         if assessor.uses_model and not budget.take_model():
             return _stop(state, context, "verifier", "model_limit", started)
         claims = await assessor.assess(state["plan"], state["answer"], ledger)
+    except AssessmentRejected as exc:
+        return _record(
+            state, context, "verifier", "invalid_assessment", started,
+            termination="invalid_assessment", errors=(*state["errors"], "invalid_assessment"),
+            rejected_batch=(exc.claims, exc.citations),
+        )
     except Exception:
         return _stop(state, context, "verifier", "provider_error", started)
     try:
@@ -395,9 +408,10 @@ async def verifier(state: ResearchState, runtime: Runtime[_Context]):
     except (ValueError, TypeError):
         return _stop(state, context, "verifier", "invalid_assessment", started)
     missing = _missing(state["plan"], findings)
+    batch_counts = (len(claims), sum(len(claim.evidence_ids) for claim in claims))
     updates = {"evidence": ledger, "claims": findings, "missing": missing}
     if not missing:
-        return _record(state, context, "verifier", "sufficient", started, termination="sufficient", **updates)
+        return _record(state, context, "verifier", "sufficient", started, termination="sufficient", assessed_batch=batch_counts, **updates)
     if budget.model_calls >= budget.settings.max_model_calls:
         reason = "model_limit"
     elif budget.tool_calls >= budget.settings.max_tool_calls:
@@ -409,9 +423,9 @@ async def verifier(state: ResearchState, runtime: Runtime[_Context]):
         prompt = InvestigationContext(tuple((item.id, item.objective) for item in state["plan"]), missing)
         return _record(
             state, context, "verifier", "research_again", started,
-            messages=(*state["messages"], prompt), **updates,
+            messages=(*state["messages"], prompt), assessed_batch=batch_counts, **updates,
         )
-    return _record(state, context, "verifier", reason, started, termination=reason, **updates)
+    return _record(state, context, "verifier", reason, started, termination=reason, assessed_batch=batch_counts, **updates)
 
 
 def _compose(

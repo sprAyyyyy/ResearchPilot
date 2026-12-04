@@ -36,3 +36,7 @@ one-shot live procedure. Live execution and scientific release gates remain bloc
 Owner review reverified both locked profiles. Lightweight: 147 passed and 44
 skipped. Full CPU: 308 passed and zero skipped. The complete synthetic replay
 bundle is tracked under `eval/artifacts/day07a-review/`.
+
+Day 7A independent review follow-up added fatal academic termination,
+durable per-attempt audit and separate independent citation verification.
+The Day 7B input-token bound and account-specific rate remain unverified.

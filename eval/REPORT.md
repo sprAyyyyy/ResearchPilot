@@ -62,3 +62,11 @@ checkout, run:
 uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
   python eval/run_dev.py --run-id review-reproduction
 ```
+
+## Independent review scoring
+
+The revised scorer independently reconstructs the trusted synthetic source
+snapshot while retaining its runtime-attested citation metric. Imported
+bundles have no runtime attestation. Matching a supplied excerpt hash
+does not make an unknown source trustworthy. The development dataset and
+earlier tracked results are preserved.

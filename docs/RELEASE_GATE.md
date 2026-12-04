@@ -123,3 +123,32 @@ child verifies the free quota and zero-cost singleton lookups before any
 model use. It checks each uncached search again before sending search pages.
 A process interruption may leave the paid-run slot reserved and active.
 Stop and reconcile the journal and provider records before further work.
+
+### Provider token-count verification
+
+OpenAI's [token-counting guide](https://developers.openai.com/api/docs/guides/token-counting)
+documents exact input counts for the Responses request format, including
+formatting tokens, tool definitions and output schemas. That count endpoint
+does not establish equivalence with Chat Completions framing. The
+[Chat Completions counting example](https://developers.openai.com/cookbook/examples/how_to_count_tokens_with_tiktoken)
+calls local framing calculations estimates. No authoritative bound for
+these Chat Completions payloads and this snapshot was established.
+
+Owner options are to seek provider confirmation of an upper bound for the
+exact Chat Completions format, or separately approve a design change to
+Responses with an exact count for each unchanged generation payload.
+Before using the latter approach, verify counting endpoint access, pricing
+and whether counting calls fit the approved request allowance. A planning
+comparison using the advertised 400,000-token context and 2,048 output
+tokens at standard rates gives $0.309216 per request, $4.947456 for sixteen,
+or $0.927648 for three. This context-based comparison still needs billing
+confirmation and three requests are insufficient for the current two-run
+proposal. The current USD 0.94 proposal remains in force. No counting or
+compatibility requests were sent.
+
+A fatal academic outcome stops the workflow and suspends the journal.
+The private SQLite journal is the evidence of record for unresolved
+attempts. Inspect run and attempt state before any manual reconciliation.
+The CLI writes a sanitized failure artifact on a best-effort basis after it
+has created an output directory. Report rejection and interruption never
+refund the reserved estimate.

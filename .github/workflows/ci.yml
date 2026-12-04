@@ -76,6 +76,16 @@ jobs:
               "test_dev_manifest_and_gold_label_isolation",
               "test_persisted_grant_serializes_workers_and_requires_second_approval",
           }
+          required.update({
+              "test_durable_model_attempt_journal[failure-failed-1]",
+              "test_imported_self_attestation_never_validates_fabricated_snapshot",
+          })
+          for scenario in (
+              "review_startup_auth", "review_startup_quota", "review_mid_quota",
+              "review_mid_auth", "review_auth_after_evidence", "review_cancel", "review_network", "review_boundary_failure",
+          ):
+              if not any(name.startswith(f"test_academic_fatal_stops_paid_stdio[{scenario}-") for name in cases):
+                  required.add(f"test_academic_fatal_stops_paid_stdio[{scenario}]")
           missing = required - cases.keys()
           skipped = [case for case in cases.values() if case.find("skipped") is not None]
           if missing or skipped:

@@ -433,12 +433,13 @@ import httpx
 from pathlib import Path
 from researchpilot.cache import PaperCache
 from researchpilot.openalex import OpenAlexProvider
-from researchpilot.mcp_integration.server import serve
+from researchpilot.mcp_integration.server import serve, serve_academic
 
 marker = Path(sys.argv[1])
 work = {"id": "https://openalex.org/W123", "title": "Mock academic metadata", "publication_year": 2024,
         "is_retracted": False, "primary_location": {"landing_page_url": "https://example.org/?token=private"}}
-if sys.argv[2] in ("abstract", "refresh"):
+scenario = sys.argv[2]
+if scenario in ("abstract", "refresh") or scenario.startswith("review_"):
     work["abstract_inverted_index"] = {"Academic": [0], "retrieval": [1]}
 
 def transport(request):
@@ -447,9 +448,18 @@ def transport(request):
     with marker.open("a") as log:
         log.write(request.url.path + "\\n")
     if request.url.path == "/rate-limit":
+        if scenario == "review_startup_auth":
+            return httpx.Response(401, text="raw private response")
+        remaining = 0 if scenario == "review_startup_quota" else 1
+        if scenario == "review_mid_quota" and marker.read_text().count("/rate-limit") == 2:
+            remaining = 0
         return httpx.Response(200, json={"rate_limit": {"daily_budget_usd": 1, "prepaid_balance_usd": 0,
-                              "daily_remaining_usd": 1, "endpoint_costs_usd": {"search": 0.001}}})
+                              "daily_remaining_usd": remaining, "endpoint_costs_usd": {"search": 0.001, "singleton": 0}}})
     if request.url.path == "/works":
+        if scenario == "review_mid_auth" or (scenario == "review_auth_after_evidence" and "later" in request.url.params["search"]):
+            return httpx.Response(403, text="raw private response")
+        if scenario == "review_network":
+            raise httpx.ConnectError("raw private response", request=request)
         return httpx.Response(200, json={"results": [work], "meta": {"count": 1}})
     assert request.url.path == "/works/W123"
     state = marker.with_suffix(".state")
@@ -464,9 +474,13 @@ def transport(request):
 async def main():
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
         cache = PaperCache(marker.with_suffix(".sqlite3"), 60)
-        await serve(OpenAlexProvider(
+        provider = OpenAlexProvider(
             http, api_key="mock-key", cache=cache, retries=0, refresh_singletons=sys.argv[2] == "refresh",
-        ), "academic")
+        )
+        if scenario.startswith("review_"):
+            await serve_academic(provider)
+        else:
+            await serve(provider, "academic")
 
 asyncio.run(main())
 """)
@@ -752,3 +766,111 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
         assert client.post("/research", json={"question": question, "mode": "academic"}).status_code == 403
     assert academic_abstract_peer.read_text().splitlines() == ["/rate-limit", "/works"]
     assert turns == list(range(5))
+
+
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
+    reason="requires the full application profile",
+)
+@pytest.mark.parametrize(("scenario", "reason", "attempts"), [
+    ("review_startup_auth", "academic_authentication_failed", 0),
+    ("review_startup_quota", "academic_free_quota_exhausted", 0),
+    ("review_mid_quota", "academic_free_quota_exhausted", 2),
+    ("review_mid_auth", "academic_authentication_failed", 2),
+    ("review_auth_after_evidence", "academic_authentication_failed", 4),
+    ("review_cancel", "cancelled", 1),
+    ("review_network", "search_limit", 4),
+    ("review_boundary_failure", "service_failure", 4),
+])
+def test_academic_fatal_stops_paid_stdio(monkeypatch, tmp_path, processes, scenario, reason, attempts):
+    import sqlite3
+    from contextlib import closing
+    from datetime import date
+    from decimal import Decimal
+
+    import httpx
+
+    from researchpilot.application import service as service_module
+    from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, LiveApproval, Price
+    from researchpilot.application.ledger import InvalidReport
+
+    marker = _start_academic_peer(monkeypatch, tmp_path, scenario)
+    question = "Public academic test question"
+    today = date.today()
+    price = Price(APPROVED_MODEL, Decimal("1"), Decimal("2"), today)
+    grant = LiveApproval("openai", APPROVED_MODEL, frozenset({question}), 1, 5, 20_000, 23_000, 800,
+                         Decimal("1"), price, today, 49, today)
+    settings = load_settings({
+        "LLM_PROVIDER": "openai", "LLM_MODEL": APPROVED_MODEL, "OPENAI_API_KEY": "model-placeholder",
+        "OPENALEX_API_KEY": "mock-key", "MAX_RESEARCH_RETRIES": "0",
+    })
+    turns = []
+    journal = tmp_path / "grant.sqlite3"
+    AcademicAccess.initialize_journal(journal)
+
+    def respond(request):
+        stage = len(turns)
+        assert stage < attempts
+        with closing(sqlite3.connect(journal)) as db:
+            assert db.execute("SELECT status FROM attempt_audit WHERE ordinal=?", (stage + 1,)).fetchone() == (
+                "unresolved",
+            )
+        turns.append(stage)
+        if scenario == "review_cancel":
+            raise asyncio.CancelledError
+        content = ('{"objectives":["Identify the evidence","Assess the result"]}', None,
+                   "The search did not establish an answer.", '{"claims":[]}')[stage]
+        message = {"role": "assistant", "content": content}
+        if stage == 1:
+            message["tool_calls"] = [{"id": "academic-search", "type": "function", "function": {
+                "name": SEARCH, "arguments": '{"query":"academic retrieval","limit":1}',
+            }}]
+        if scenario == "review_auth_after_evidence" and stage in (2, 3):
+            message = {"role": "assistant", "content": None, "tool_calls": [{
+                "id": f"academic-next-{stage}", "type": "function",
+                "function": {
+                    "name": RETRIEVE_NAME if stage == 2 else SEARCH,
+                    "arguments": ('{"query":"academic retrieval","paper_ids":["openalex:W123"],"k":1}'
+                                  if stage == 2 else '{"query":"later search","limit":1}'),
+                },
+            }]}
+        if stage == 2 and scenario == "review_network":
+            assert json.loads(json.loads(request.content)["messages"][-1]["content"])["error"] == "tool_failure"
+        return httpx.Response(200, json={
+            "model": APPROVED_MODEL, "service_tier": "default",
+            "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
+            "choices": [{"finish_reason": "tool_calls" if "tool_calls" in message else "stop", "message": message}],
+        })
+
+    service = service_module.ResearchService(
+        academic=AcademicAccess(grant, settings, tmp_path, journal=journal),
+        embedding_factory=lambda _: FakeEmbedding(), model_transport=httpx.MockTransport(respond),
+    )
+    if scenario == "review_boundary_failure":
+        def reject(*_args):
+            raise InvalidReport("private report detail")
+
+        monkeypatch.setattr(service_module, "verify_report", reject)
+        with pytest.raises(InvalidReport):
+            asyncio.run(service.research(ResearchRequest(question), "academic"))
+    elif scenario == "review_cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(service.research(ResearchRequest(question), "academic"))
+    else:
+        stored = asyncio.run(service.research(ResearchRequest(question), "academic"))
+        assert stored.run.report.termination == reason
+        assert stored.run.report.execution["provider_attempts"] == attempts
+        assert stored.protocol_trace[-1].status == "context_closed"
+        assert "raw private response" not in stored.run.report.to_json()
+        if scenario == "review_auth_after_evidence":
+            assert stored.run.report.status == "partial"
+            assert [item.paper_id for item in stored.run.report.evidence] == ["openalex:W123"]
+    assert len(turns) == attempts
+    assert marker.read_text().splitlines()[0] == "/rate-limit"
+    assert processes and all(child.returncode is not None for child in processes)
+    with closing(sqlite3.connect(journal)) as db:
+        assert db.execute("SELECT reason FROM run_audit").fetchone() == (reason,)
+        assert db.execute("SELECT status, input_tokens, output_tokens FROM attempt_audit ORDER BY ordinal").fetchall() == (
+            [("cancelled", None, None)] if scenario == "review_cancel" else [("response", 100, 25)] * attempts
+        )
+        assert Decimal(db.execute("SELECT reserved FROM approval").fetchone()[0]) == Decimal("0.123")

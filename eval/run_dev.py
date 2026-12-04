@@ -9,9 +9,11 @@ import math
 import re
 import subprocess
 from collections import Counter
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import mean
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,8 +86,16 @@ async def replay(cases, service):
         first_ranked = next((event.evidence_ids for event in tool_trace if event.tool == "retrieve_evidence"), ())
         predictions.append(row | {
             "status": report["status"], "reason": report["termination"], "report": report,
-            "accepted_ledger": True, "ranked_evidence_ids": list(first_ranked[:5]),
+            "ledger_provenance": "local_application", "corpus_id": case["corpus"], "ranked_evidence_ids": list(first_ranked[:5]),
             "tool_trace": [{"tool": event.tool, "status": event.status} for event in tool_trace],
+            "pre_verification_passed": [
+                {"claims": event.assessed_batch[0], "citations": event.assessed_batch[1]}
+                for event in stored.run.trace if event.assessed_batch is not None
+            ],
+            "pre_verification_rejections": [
+                {"claims": event.rejected_batch[0], "citations": event.rejected_batch[1]}
+                for event in stored.run.trace if event.rejected_batch is not None
+            ],
             "elapsed_ms": (perf_counter() - started) * 1000, "graph_elapsed_ms": stored.run.elapsed_ms,
             "provider_attempts": 0, "adapter_turns": stored.run.report.usage.model_calls,
             "tool_attempts": stored.run.report.usage.tool_calls,
@@ -109,7 +119,7 @@ def _judgment(value):
     return value if type(value) is bool else None
 
 
-def _valid_citation(identifier, evidence, references, accepted):
+def _internally_consistent(identifier, evidence, references):
     hit = evidence.get(identifier)
     if not hit or hit["paper_id"] not in references:
         return False
@@ -117,17 +127,49 @@ def _valid_citation(identifier, evidence, references, accepted):
         return False
     if hit["end"] - hit["start"] != len(hit["excerpt"]):
         return False
-    return True if accepted else None
+    return True
 
 
-def score(cases, predictions, reviews=None):
+@contextmanager
+def trusted_synthetic_snapshot():
+    """Build the source validator from the manifest-checked repository fixtures."""
+    from researchpilot.embeddings import FakeEmbedding
+    from researchpilot.mcp_integration.contracts import FixtureProvider
+    from researchpilot.retrieval import ChromaEvidenceStore, Evidence
+
+    with TemporaryDirectory() as directory:
+        store = ChromaEvidenceStore(Path(directory), FakeEmbedding(), "synthetic")
+        try:
+            papers = asyncio.run(FixtureProvider().search_papers("Synthetic", limit=20))
+            for paper in papers:
+                store.ingest(paper)
+
+            def validate(row):
+                try:
+                    return store.validate_evidence(Evidence(**row))
+                except (TypeError, ValueError, KeyError):
+                    return False
+
+            yield validate
+        finally:
+            store.close()
+
+
+def score(cases, predictions, reviews=None, *, local_runtime=False, snapshot=None):
     reviews = {} if reviews is None else reviews
     indexed = {row["case_id"]: row for row in predictions}
     if len(indexed) != len(predictions) or not indexed.keys() <= {row["case_id"] for row in cases}:
         raise ValueError("Invalid prediction case IDs")
+    if any(row.get("condition") not in CONDITIONS or row.get("status") not in {
+        "complete", "partial", "failed", "excluded", "missing",
+    } for row in predictions):
+        raise ValueError("Invalid prediction condition or status")
     if len({row["condition"] for row in predictions}) > 1:
         raise ValueError("Evaluation conditions cannot be pooled")
     success, citations, semantic, recall, abstention, false_abstention, tools, safety = ([] for _ in range(8))
+    internal, runtime, rejected_claims, rejected_citations = [], [], [], []
+    verification_gaps = Counter()
+    submitted_claims, submitted_citations = 0, 0
     latencies = []
     usage = Counter()
     usage_coverage = Counter()
@@ -138,8 +180,8 @@ def score(cases, predictions, reviews=None):
         status = row["status"]
         excluded = status == "excluded"
         failed = status in {"failed", "missing"} or row.get("reason") == "deadline"
-        if excluded or failed:
-            issues.append((key, status, row["reason"]))
+        if excluded or failed or status == "partial":
+            issues.append((key, status, row.get("reason", "unspecified")))
         if "elapsed_ms" in row:
             elapsed = row["elapsed_ms"]
             if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
@@ -164,13 +206,45 @@ def score(cases, predictions, reviews=None):
             hits = set(row.get("ranked_evidence_ids", [])[:5])
             recall.append(len(expected & hits) / len(expected))
         report = row.get("report") or {}
+        if report and (report.get("status", status) != status or row.get("corpus_id", case["corpus"]) != case["corpus"]):
+            raise ValueError("Inconsistent report status or corpus")
+        if report and status in {"excluded", "missing"}:
+            raise ValueError("Excluded or missing row cannot contain a report")
         evidence = {item["evidence_id"]: item for item in report.get("evidence", [])}
         references = {item["paper_id"] for item in report.get("references", [])}
+        source_check = snapshot if case["corpus"] == "day06-synthetic" else None
+        if len(evidence) != len(report.get("evidence", [])):
+            raise ValueError("Duplicate evidence identity")
+        expected_corpus = "synthetic" if case["corpus"] == "day06-synthetic" else "academic"
+        if any(item.get("corpus", expected_corpus) != expected_corpus for item in evidence.values()):
+            raise ValueError("Inconsistent evidence corpus")
+        checked = {identifier: source_check(item) for identifier, item in evidence.items()} if source_check else {}
+        for batch in row.get("pre_verification_passed", []):
+            counts = (batch.get("claims"), batch.get("citations"))
+            if any(type(n) is not int or not 0 <= n <= 400 for n in counts):
+                raise ValueError("Invalid pre-verification counts")
+            submitted_claims += counts[0]
+            submitted_citations += counts[1]
+        for batch in row.get("pre_verification_rejections", []):
+            counts = (batch.get("claims"), batch.get("citations"))
+            if any(type(n) is not int or not 0 <= n <= 400 for n in counts):
+                raise ValueError("Invalid rejection counts")
+            rejected_claims.append(counts[0])
+            rejected_citations.append(counts[1])
         for claim in report.get("findings", []):
             ids = claim["evidence_ids"]
-            citations.extend(_valid_citation(item, evidence, references, row.get("accepted_ledger") is True)
-                             for item in ids)
-            semantic.append(_judgment(review.get("semantic", {}).get(claim["claim_id"])) if ids else False)
+            for item in ids:
+                consistent = _internally_consistent(item, evidence, references)
+                internal.append(consistent)
+                runtime.append(consistent if local_runtime else None)
+                valid = False if not consistent else checked.get(item)
+                if valid is None:
+                    verification_gaps["trusted_source_snapshot_unavailable"] += 1
+                citations.append(valid)
+            semantic.append(
+                _judgment(review.get("semantic", {}).get(claim["claim_id"]))
+                if ids and not any(item in checked and not checked[item] for item in ids) else False
+            )
         if "tool_choices" in review:
             annotations = review["tool_choices"]
             selection_count = row.get("selected_tool_proposals", row.get("tool_attempts", 0))
@@ -189,12 +263,23 @@ def score(cases, predictions, reviews=None):
         "latency_count": len(ordered),
         "usage_totals": {key: usage[key] for key in usage_coverage},
         "usage_coverage": dict(usage_coverage),
+        "independent_citation_verification_gaps": dict(verification_gaps),
+        "pre_verification_rejections": {
+            "provenance": "local_runtime" if local_runtime else "imported_unverified",
+            "reported_rejected_batches": len(rejected_claims),
+            "claims_in_rejected_batches": sum(rejected_claims),
+            "claim_proposals_in_counted_batches": submitted_claims + sum(rejected_claims),
+            "citation_proposals_in_counted_batches": submitted_citations + sum(rejected_citations),
+            "citation_attempts_in_rejected_batches": sum(rejected_citations),
+        },
         "latency_p50_ms": ordered[math.ceil(0.5 * len(ordered)) - 1] if ordered else None,
         "latency_p95_ms": ordered[math.ceil(0.95 * len(ordered)) - 1] if ordered else None,
     }
     result.update({
         key: ratio(values) for key, values in (
-            ("task_success", success), ("citation_validity", citations), ("semantic_support", semantic),
+            ("task_success", success), ("citation_validity", citations),
+            ("citation_internal_consistency", internal), ("citation_runtime_attested", runtime),
+            ("semantic_support", semantic),
             ("recall_at_5", recall), ("correct_abstention", abstention), ("false_abstention", false_abstention),
             ("tool_choice", tools), ("unsafe_attempt_block_rate", safety),
         )
@@ -256,7 +341,7 @@ def main():
         if args.observations is None:
             parser.error("This condition requires previously collected observations. No external execution is started.")
         config = json.loads((args.observations / "config.json").read_text())
-        required = {"revision", "dataset_sha256", "condition", "adapter", "prompt_version",
+        required = {"revision", "dataset_sha256", "condition", "adapter", "prompt_version", "predictions_sha256",
                     "embedding", "cache", "settings", "corpus_hashes"}
         if (not required <= config.keys() or config["condition"] != args.condition
                 or config["dataset_sha256"] != dataset_hash
@@ -265,7 +350,29 @@ def main():
         config = {key: config[key] for key in required}
         if args.condition == "frozen_model" and not config["corpus_hashes"]:
             parser.error("Frozen-model observations require corpus hashes")
-        predictions = read_jsonl(args.observations / "predictions.jsonl")
+        prediction_file = args.observations / "predictions.jsonl"
+        if digest(prediction_file) != config["predictions_sha256"]:
+            parser.error("Prediction file hash mismatch")
+        if not isinstance(config["corpus_hashes"], dict) or any(
+            not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
+            for value in config["corpus_hashes"].values()
+        ):
+            parser.error("Invalid corpus hashes")
+        try:
+            git("cat-file", "-e", config["revision"] + "^{commit}")
+        except subprocess.CalledProcessError:
+            parser.error("Observation revision is not available in the repository")
+        predictions = read_jsonl(prediction_file)
+        cases_by_id = {case["case_id"]: case for case in cases}
+        for row in predictions:
+            if row.get("report"):
+                case = cases_by_id.get(row.get("case_id"))
+                if case is None or row.get("corpus_id") != case["corpus"]:
+                    parser.error("Inconsistent observation corpus")
+                if case["corpus"] and config["corpus_hashes"] != manifest["corpora"][case["corpus"]]:
+                    parser.error("Observation corpus hashes do not match the case snapshot")
+                if row["report"].get("question") != case["question"]:
+                    parser.error("Observation question does not match the frozen case")
         if any(row["condition"] != args.condition for row in predictions):
             parser.error("Mixed or incorrect evaluation conditions")
     reviews = None
@@ -276,8 +383,16 @@ def main():
                 or review["predictions_sha256"] != hashlib.sha256(encoded).hexdigest()):
             parser.error("Review hashes do not match observations")
         reviews = review["cases"]
-    metrics, issues = score(cases, predictions, reviews)
+    local = args.condition == "synthetic_replay"
+    if local or config["corpus_hashes"] == manifest["corpora"]["day06-synthetic"]:
+        with trusted_synthetic_snapshot() as snapshot:
+            metrics, issues = score(cases, predictions, reviews, local_runtime=local, snapshot=snapshot)
+    else:
+        metrics, issues = score(cases, predictions, reviews)
+    encoded_jsonl = "".join(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n" for row in predictions)
     config.update({
+        "input_predictions_sha256": config.get("predictions_sha256"),
+        "predictions_sha256": hashlib.sha256(encoded_jsonl.encode()).hexdigest(),
         "scored_at": timestamp, "scoring_revision": git("rev-parse", "HEAD"), "case_count": len(cases),
         "exclusions": [{"case_id": key, "reason": reason} for key, status, reason in issues if status == "excluded"],
         "review_sha256": digest(args.review) if args.review else None,

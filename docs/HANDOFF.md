@@ -941,3 +941,11 @@ The [tracked evaluation bundle](../eval/artifacts/day07a-review/) carries the
 verified frozen corpus and full case accounting. The [operator workflow](RELEASE_GATE.md#operator-workflow-after-approval) remains conditional on
 project pricing, verified input-token limits, access, cache provisioning
 and live authorization.
+
+### Independent review follow-up
+
+See the [updated evaluation protocol](../eval/PROTOCOL.md) and
+[provider token-count verification](RELEASE_GATE.md#provider-token-count-verification).
+Historical evaluation outputs and gold labels are preserved. The manifest
+file-integrity hash for the registry reflects its error-handling change;
+the synthetic paper and abstract definitions are identical.

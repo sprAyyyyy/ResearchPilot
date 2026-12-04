@@ -344,3 +344,18 @@ with a SQLite write transaction. The stored fingerprint binds immutable
 terms across invocations. A cumulative reservation survives interruptions;
 a second run requires a separate operator approval. The journal stores no
 credentials. The one-shot operator command uses the same service as the API.
+
+### Independent-review boundaries
+
+Academic startup completes quota preflight before model construction.
+An allowlisted startup failure is sent in MCP discovery metadata with no
+available tools. Confirmed authentication, quota, configuration and
+paid-risk failures from a tool take the graph directly to deterministic
+report composition after any needed source quarantine. Recoverable network
+observations and retractions retain their original behavior.
+
+The authorization journal records a run and its cumulative reservation,
+then commits each attempt reservation before handing the request to HTTP.
+It stores fixed outcomes and aggregate reported token counts. Local
+analysis and report acceptance finish before the journal records a terminal
+run state. A crash leaves any pending state unresolved and prevents replay.

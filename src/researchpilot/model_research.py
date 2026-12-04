@@ -88,6 +88,18 @@ class ModelPlanner:
         return objectives
 
 
+class AssessmentRejected(ProviderError):
+    """Counts from a rejected batch, without model text or untrusted identifiers."""
+
+    def __init__(self, rows: list) -> None:
+        self.claims = len(rows)
+        self.citations = sum(
+            min(len(row["evidence_ids"]), 20) for row in rows
+            if isinstance(row, dict) and isinstance(row.get("evidence_ids"), list)
+        )
+        super().__init__("Invalid assessment batch")
+
+
 class ModelAssessor:
     uses_model = True
     source = "model"
@@ -108,9 +120,10 @@ class ModelAssessor:
         objectives = {item.id for item in plan}
         allowed = {item.evidence_id for item in evidence}
         claims = []
-        for row in _items(raw, "claims", 0, 20):
+        rows = _items(raw, "claims", 0, 20)
+        for row in rows:
             if type(row) is not dict or set(row) != set(_CLAIMS["properties"]["claims"]["items"]["properties"]):
-                raise ProviderError("Invalid claim schema")
+                raise AssessmentRejected(rows)
             subject = row["subquestion_id"]
             ids = row["evidence_ids"]
             status = row["assessment"]
@@ -120,6 +133,10 @@ class ModelAssessor:
                 or any(not isinstance(item, str) or item not in allowed for item in ids)
                 or len(set(ids)) != len(ids) or (status == "supported" and not ids)
             ):
-                raise ProviderError("Invalid claim association")
-            claims.append(Claim(subject, _text(row["text"], 2000), tuple(ids), status))
+                raise AssessmentRejected(rows)
+            try:
+                text = _text(row["text"], 2000)
+            except ProviderError:
+                raise AssessmentRejected(rows) from None
+            claims.append(Claim(subject, text, tuple(ids), status))
         return tuple(claims)
