@@ -75,3 +75,13 @@
   distributions include MIT license text and declare Python 3.10 or later.
   [mcp on PyPI](https://pypi.org/project/mcp/2.3.0/) ·
   [mcp-types on PyPI](https://pypi.org/project/mcp-types/2.3.0/)
+
+- D026. Compose MCP paper tools and an optional local evidence backend with
+  `registry_for(provider, provider.mode, evidence=store)`. Require matching
+  corpora. Keep discovery and execution of evidence retrieval in the host.
+  The academic adapter canonicalizes existing provider ID aliases before
+  the wire call. The server still accepts only canonical IDs.
+- D027. Use a 3,300-character serialized JSON cap for search. It covers up
+  to 250 surrogate-pair escapes, escaped property names, filters and JSON
+  framing. Keep the decoded size, UTF-8, duplicate field, year and paper
+  count checks. The default raw cap for other tools is unchanged.

@@ -15,6 +15,7 @@ from time import monotonic
 from mcp import Client, MCPError, StdioServerParameters, stdio_client, types
 from mcp_types.version import KNOWN_PROTOCOL_VERSIONS
 
+from ..academic import openalex_id
 from ..documents import validate_paper_id
 from ..schemas import Paper
 from ..tools import SearchArguments
@@ -279,6 +280,8 @@ class MCPAcademicProvider:
 
     async def get_paper(self, paper_id: str) -> Paper:
         try:
+            if self.mode == "academic":
+                paper_id = f"openalex:{openalex_id(paper_id)}"
             validate_paper_id(paper_id, self.mode)
         except (ValueError, TypeError):
             raise MCPClientError("invalid_arguments") from None

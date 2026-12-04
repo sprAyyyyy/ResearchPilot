@@ -154,7 +154,9 @@ identical text and chunk boundaries.
 
 The optional `mcp` extra installs the official Python SDK. The host opens
 `MCPAcademicProvider.connect()` and builds a local `ToolRegistry` with
-`registry_for`. The existing agent loop retains control of proposal IDs,
+`registry_for(provider, provider.mode, evidence=store)`. The optional store
+must match the paper corpus. The host executes evidence retrieval against
+that local store, and only the paper methods cross stdio. The existing agent loop retains control of proposal IDs,
 attempt counts, runtime deadline and observations. MCP only carries
 `search_papers` and `get_paper` through a fixed isolated Python module over
 stdio. Discovery checks exact local input and output schemas before exposing

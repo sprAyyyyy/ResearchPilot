@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ..academic import AcademicProvider, normalize_doi, openalex_id
 from ..documents import validate_paper_id
-from ..retrieval import evidence_in_scope
+from ..retrieval import EvidenceBackend, evidence_in_scope
 from ..schemas import Paper, ResearchRequest
 from ..tools import SearchArguments, ToolRegistry, search_fixture_papers
 
@@ -29,8 +29,11 @@ class WireResult(BaseModel):
     papers: tuple[Paper, ...]
 
 
-def registry_for(provider: AcademicProvider, mode: Mode) -> ToolRegistry:
-    return ToolRegistry(fixture_search=None, academic=provider, paper_mode=mode)
+def registry_for(
+    provider: AcademicProvider, mode: Mode, *, evidence: EvidenceBackend | None = None,
+) -> ToolRegistry:
+    """Build locally authorized paper tools and optional host-side evidence retrieval."""
+    return ToolRegistry(fixture_search=None, academic=provider, paper_mode=mode, evidence=evidence)
 
 
 class FixtureProvider:

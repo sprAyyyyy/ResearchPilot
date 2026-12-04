@@ -540,3 +540,31 @@ def test_singleton_does_not_follow_redirect():
 
     with pytest.raises(OpenAlexError, match="^http_301$"):
         invoke(handler, lambda provider: provider.get_paper("W42"))
+
+
+def test_search_accepts_maximum_length_unicode_with_escaped_keys_and_query():
+    from researchpilot.tools import parse_search_arguments
+
+    arguments = {"query": "🧪" * 250, "year_from": 1000, "year_to": 2100, "limit": 20}
+    raw = json.dumps(arguments, ensure_ascii=True)
+    for key in arguments:
+        escaped_key = "".join(f"\\u{ord(char):04x}" for char in key)
+        raw = raw.replace(f'"{key}"', f'"{escaped_key}"')
+    assert len(raw) > 2048
+    parsed = parse_search_arguments(raw, ResearchRequest("test", year_from=2024, max_papers=2))
+    assert (parsed.query, parsed.year_from, parsed.year_to, parsed.limit) == (arguments["query"], 2024, 2100, 2)
+
+
+@pytest.mark.parametrize("raw", [
+    " " * 3301 + '{"query":"retrieval","limit":1}',
+    json.dumps({"query": "🧪" * 251, "limit": 1}),
+    r'{"query":"\uD800","limit":1}',
+    r'{"query":"retrieval","\u0071uery":"duplicate","limit":1}',
+    '{"query":"retrieval","limit":1,"extra":true}',
+    '{"query":"retrieval","limit":21}',
+    '{"query":"retrieval","limit":1,"year_from":999}',
+    '{"query":"retrieval","limit":1,}',
+])
+def test_search_rejects_oversized_or_malformed_arguments(raw):
+    result = asyncio.run(ToolRegistry().execute(ToolCall("search", SEARCH_NAME, raw), ResearchRequest("test")))
+    assert result.error == "invalid_arguments"

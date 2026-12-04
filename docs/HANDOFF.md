@@ -562,3 +562,30 @@ and fake-agent demo, and a complete CPU CI gate. Review [the architecture](ARCHI
 for remaining trust assumptions and [the learning note](learning/day-04.md)
 for the standalone commands and exercise. Reproduce the offline protocol demo
 and explain the schema-validation tradeoff before approving the next day.
+
+### Independent review fixes
+
+Use `registry_for(provider, provider.mode, evidence=store)` while the MCP
+provider is connected. Pass a local `EvidenceBackend` whose corpus matches
+the provider mode. Index creation and ingestion belong to the host. The
+child exposes only `search_papers` and `get_paper`. It rejects evidence
+retrieval calls. The adapter accepts academic aliases from the original
+`AcademicProvider` call path and sends canonical IDs over stdio.
+
+The combined regression uses a real stdio child with mocked OpenAlex HTTP
+and a local Chroma abstract index with the token-hash embedder. It performs
+search, canonical lookup and local retrieval in one scoped registry and
+checks that retrieval emits no MCP calls.
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp pytest -q tests/test_day04.py -k host_registry_combines
+```
+
+Search accepts a maximum-length escaped Unicode query up to the new raw
+JSON cap of 3,300 characters. The decoded 250-character cap and strict
+validation remain in force. See the verification commands above for the
+two full profiles and four offline demos.
+
+The review-fix rerun exited 0 in both locked profiles and both Ruff runs.
+Lightweight pytest reported 126 passed and 35 skipped. Full CPU/RAG/semantic/MCP
+pytest reported 182 passed with zero skips. All four offline demos exited 0.

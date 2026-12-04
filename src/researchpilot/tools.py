@@ -14,6 +14,9 @@ from .retrieval import (
 )
 from .schemas import Paper, ResearchRequest, ToolCall, ToolResult, validate_filters, validate_text
 
+# Allow 250 surrogate-pair escapes, escaped keys, filters and JSON syntax.
+MAX_SEARCH_ARGUMENTS = 3300
+
 # Allow 500 surrogate-pair escapes and 20 fully escaped canonical IDs, plus JSON syntax.
 MAX_EVIDENCE_ARGUMENTS = 22000
 RETRIEVE_NAME = "retrieve_evidence"
@@ -130,7 +133,7 @@ def _parse_object(raw: str, *, limit: int = 2048) -> dict:
 
 
 def parse_search_arguments(raw: str, request: ResearchRequest) -> SearchArguments:
-    args = SearchArguments(**_parse_object(raw))
+    args = SearchArguments(**_parse_object(raw, limit=MAX_SEARCH_ARGUMENTS))
     return SearchArguments(
         query=args.query,
         limit=min(args.limit, request.max_papers),
@@ -170,8 +173,10 @@ class ToolRegistry:
         self._tools = {}
         if fixture_search is not None:
             self._register(SEARCH_SPEC, parse_search_arguments, fixture_search, None)
-        if paper_mode is not None and (academic is None or fixture_search is not None or evidence is not None):
-            raise ValueError("MCP paper tools require an isolated registry")
+        if paper_mode is not None and (
+            paper_mode not in ("academic", "synthetic") or academic is None or fixture_search is not None
+        ):
+            raise ValueError("MCP paper tools require an explicit provider and corpus")
         if academic is not None:
             async def search(args: SearchArguments) -> tuple[Paper, ...]:
                 return await academic.search_papers(args.query, args.year_from, args.year_to, args.limit)
@@ -221,7 +226,8 @@ class ToolRegistry:
             expected_labels = ("fixture", "synthetic") if synthetic else ("openalex", "abstract")
             if (
                 corpus not in ("academic", "synthetic")
-                or (synthetic and academic is not None)
+                or (paper_mode is not None and corpus != paper_mode)
+                or (synthetic and academic is not None and paper_mode is None)
                 or (not synthetic and fixture_search is not None)
                 or not callable(evidence.retrieve_evidence)
             ):

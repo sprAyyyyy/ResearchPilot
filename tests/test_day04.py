@@ -6,6 +6,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,13 @@ from mcp import Client, MCPError, StdioServerParameters, stdio_client  # noqa: E
 
 from researchpilot.agent import run_agent  # noqa: E402
 from researchpilot.config import load_settings  # noqa: E402
+from researchpilot.embeddings import FakeEmbedding  # noqa: E402
 from researchpilot.mcp_integration import client as adapter  # noqa: E402
 from researchpilot.mcp_integration.client import MCPAcademicProvider, MCPClientError  # noqa: E402
-from researchpilot.mcp_integration.contracts import GET, SEARCH, validate_papers  # noqa: E402
+from researchpilot.mcp_integration.contracts import GET, SEARCH, registry_for, validate_papers  # noqa: E402
 from researchpilot.mcp_integration.demo import FakeModel  # noqa: E402
+from researchpilot.retrieval import ChromaEvidenceStore  # noqa: E402
+from researchpilot.tools import RETRIEVE_NAME, ToolRegistry  # noqa: E402
 from researchpilot.schemas import ModelReply, Paper, ResearchRequest, ToolCall  # noqa: E402
 
 
@@ -94,7 +98,9 @@ def test_raw_protocol_rejections_and_legacy_connection(processes, capsys):
         trace = adapter._Trace()
         async with Client(adapter._transport("synthetic", trace), mode="legacy", read_timeout_seconds=5) as client:
             assert client.protocol_version == "2025-11-25"
-            await client.list_tools()
+            listing = await client.list_tools()
+            assert {tool.name for tool in listing.tools} == {SEARCH, GET}
+            assert len(listing.tools) == 2
             cases = [
                 ("private-argument-marker", {}, "unknown_tool"),
                 (SEARCH, {"query": "private-argument-marker", "limit": True}, "invalid_arguments"),
@@ -106,6 +112,7 @@ def test_raw_protocol_rejections_and_legacy_connection(processes, capsys):
                  "invalid_arguments"),
                 (GET, {"paper_id": "https://openalex.org/W123"}, "invalid_arguments"),
                 (GET, {"paper_id": "fixture-missing"}, "tool_failure"),
+                (RETRIEVE_NAME, {}, "unknown_tool"),
             ]
             for name, arguments, code in cases:
                 result = await client.session.call_tool(name, arguments)
@@ -401,7 +408,17 @@ def test_academic_mode_requires_explicit_credentials(monkeypatch):
     asyncio.run(run())
 
 
-def test_academic_stdio_uses_mock_quota_and_cache(monkeypatch, tmp_path, processes):
+@pytest.fixture
+def academic_peer(monkeypatch, tmp_path, processes):
+    return _start_academic_peer(monkeypatch, tmp_path, "metadata")
+
+
+@pytest.fixture
+def academic_abstract_peer(monkeypatch, tmp_path, processes):
+    return _start_academic_peer(monkeypatch, tmp_path, "abstract")
+
+
+def _start_academic_peer(monkeypatch, tmp_path, access):
     marker = tmp_path / "requests"
     script = tmp_path / "academic_peer.py"
     script.write_text("""
@@ -416,6 +433,8 @@ from researchpilot.mcp_integration.server import serve
 marker = Path(sys.argv[1])
 work = {"id": "https://openalex.org/W123", "title": "Mock academic metadata", "publication_year": 2024,
         "is_retracted": False, "primary_location": {"landing_page_url": "https://example.org/?token=private"}}
+if sys.argv[2] == "abstract":
+    work["abstract_inverted_index"] = {"Academic": [0], "retrieval": [1]}
 
 def transport(request):
     assert request.url.host == "api.openalex.org"
@@ -441,13 +460,16 @@ asyncio.run(main())
     @asynccontextmanager
     async def transport(mode, trace):
         assert mode == "academic"
-        server = StdioServerParameters(command=sys.executable, args=["-I", str(script), str(marker)])
+        server = StdioServerParameters(command=sys.executable, args=["-I", str(script), str(marker), access])
         async with stdio_client(server, errlog=subprocess.DEVNULL) as (reader, writer):
             yield adapter._TracedReader(reader, trace), adapter._TracedWriter(writer, trace)
 
     monkeypatch.setenv("OPENALEX_API_KEY", "mock-key")
     monkeypatch.setattr(adapter, "_transport", transport)
+    return marker
 
+
+def test_academic_stdio_uses_mock_quota_and_cache(academic_peer):
     async def run():
         provider = MCPAcademicProvider("academic")
         async with provider.connect():
@@ -456,7 +478,59 @@ asyncio.run(main())
             assert await provider.search_papers("retrieval", limit=1) == hits
             paper = await provider.get_paper(hits[0].paper_id)
             assert paper.access_level == "metadata" and paper.provider == "openalex"
+            assert paper.paper_id == "openalex:W123"
             assert paper.source_url == "https://openalex.org/W123"
-        assert marker.read_text().splitlines() == ["/rate-limit", "/works", "/works/W123"]
+            # The existing factory still gives AcademicProvider implementations a bare W ID.
+            direct = ToolRegistry.for_academic(provider)
+            observation = await direct.execute(
+                ToolCall("legacy-factory", GET, '{"paper_id":"openalex:W123"}'), ResearchRequest("retrieval"),
+            )
+            assert observation.papers == (paper,)
+        assert academic_peer.read_text().splitlines() == ["/rate-limit", "/works", "/works/W123"]
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(find_spec("chromadb") is None, reason="requires local RAG")
+def test_host_registry_combines_mcp_papers_with_local_evidence(academic_abstract_peer, tmp_path):
+    evidence = ChromaEvidenceStore(tmp_path / "index", FakeEmbedding(), "academic")
+
+    async def run():
+        provider = MCPAcademicProvider("academic")
+        async with provider.connect():
+            registry = registry_for(provider, provider.mode, evidence=evidence)
+            assert {spec["function"]["name"] for spec in registry.specifications} == {SEARCH, GET, RETRIEVE_NAME}
+            request = ResearchRequest("retrieval", year_from=2024, year_to=2024, max_papers=1)
+
+            async def call(name, **arguments):
+                return await registry.execute(ToolCall(name, name, json.dumps(arguments)), request)
+
+            search = await call(SEARCH, query="retrieval", limit=20)
+            assert search.error is None and len(search.papers) == 1
+            paper_id = search.papers[0].paper_id
+            lookup = await call(GET, paper_id=paper_id)
+            assert lookup.error is None and lookup.papers[0].paper_id == "openalex:W123"
+            evidence.ingest(lookup.papers[0])
+            wire = provider.trace
+            result = await call(RETRIEVE_NAME, query="retrieval", paper_ids=[paper_id], k=1)
+            assert result.error is None and result.retrieval is not None
+            (hit,) = result.retrieval.evidence
+            assert (hit.paper_id, hit.year, hit.corpus) == (paper_id, 2024, "academic")
+            assert (await call(RETRIEVE_NAME, query="retrieval", paper_ids=["fixture-1"], k=1)).error == (
+                "invalid_arguments"
+            )
+            assert provider.trace == wire
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["academic", "synthetic"])
+def test_mcp_registry_rejects_mismatched_evidence_corpus(mode):
+    from types import SimpleNamespace
+
+    backend = SimpleNamespace(
+        corpus="academic" if mode == "synthetic" else "synthetic",
+        retrieve_evidence=lambda *args: pytest.fail("mismatched backend executed"),
+    )
+    with pytest.raises(ValueError, match="does not match registry mode"):
+        registry_for(MCPAcademicProvider(mode), mode, evidence=backend)
