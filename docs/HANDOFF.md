@@ -949,3 +949,12 @@ See the [updated evaluation protocol](../eval/PROTOCOL.md) and
 Historical evaluation outputs and gold labels are preserved. The manifest
 file-integrity hash for the registry reflects its error-handling change;
 the synthetic paper and abstract definitions are identical.
+
+The final local run used clean code revision
+`e16273fb9eba2157704559c1de01ed966afa909d`. The lightweight profile
+passed 148 tests with 51 skipped. The full profile passed 324 tests with
+zero skips. Both Ruff checks, both locked syncs, the XML gate, all seven
+offline demos, the two Day 6 app smoke tests, nine academic integration tests,
+sixteen focused review tests and the frozen replay exited 0. The corrected
+cancellation regression cancels the owning service task during the mocked
+HTTP request and checks both the persisted attempt and run outcomes.

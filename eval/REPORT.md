@@ -70,3 +70,15 @@ snapshot while retaining its runtime-attested citation metric. Imported
 bundles have no runtime attestation. Matching a supplied excerpt hash
 does not make an unknown source trustworthy. The development dataset and
 earlier tracked results are preserved.
+
+The [revised bundle](artifacts/day07a-independent/) was generated from clean
+code revision `e16273fb9eba2157704559c1de01ed966afa909d`. It retains four complete, one partial
+and fifteen excluded observations. The synthetic citation checks each
+measured 9/9 for internal consistency, runtime attestation and independent
+frozen-source matching. Recall@5 was 1.000 across three eligible cases.
+The evaluator counted 12 claim proposals and 12 citation attempts across
+recorded assessment batches and zero rejected proposals in this replay.
+Neither the three evidence metrics nor the proposal count establishes
+scientific support. Nearest-rank P50/P95 were 761.53/
+1420.63 ms across five attempts. Task success,
+semantic support and abstention remain pending.

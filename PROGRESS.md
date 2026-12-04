@@ -40,3 +40,7 @@ bundle is tracked under `eval/artifacts/day07a-review/`.
 Day 7A independent review follow-up added fatal academic termination,
 durable per-attempt audit and separate independent citation verification.
 The Day 7B input-token bound and account-specific rate remain unverified.
+
+Independent review reverified 148 lightweight tests with 51 skips and
+324 full-profile tests with zero skips. The previous development scores
+remain archived, and the revised provenance bundle is tracked separately.
