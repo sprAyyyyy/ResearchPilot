@@ -80,3 +80,8 @@ jobs:
           if missing or skipped:
               raise SystemExit(f"Missing required tests: {sorted(missing)}; skipped: {len(skipped)}")
           PYTHON
+      - name: Run frozen synthetic development evaluation
+        if: matrix.profile == 'rag-semantic-mcp-graph-app'
+        run: |
+          uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+            python eval/run_dev.py --run-id ci-synthetic

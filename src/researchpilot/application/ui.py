@@ -54,6 +54,13 @@ def request_run(payload: dict) -> tuple[dict, bytes, bytes]:
         for key in ("candidate_count", "selected_count", "graph_elapsed_ms", "service_elapsed_ms"):
             if type(result[key]) not in (int, float) or not 0 <= result[key] < float("inf"):
                 raise ValueError("Invalid run metrics")
+        if report.execution is not None:
+            if any(report.execution.get(key) != result[key] for key in (
+                "mode", "graph_elapsed_ms", "service_elapsed_ms",
+            )):
+                raise ValueError("Inconsistent execution provenance")
+            if (result["mode"] == "academic") != (report.assessment_source == "model"):
+                raise ValueError("Inconsistent assessment provenance")
         for key in ("trace", "protocol_trace"):
             if not isinstance(result[key], list) or not all(isinstance(row, dict) for row in result[key]):
                 raise ValueError("Invalid trace")

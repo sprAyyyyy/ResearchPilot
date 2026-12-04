@@ -1,7 +1,7 @@
 # ResearchPilot
 Autonomous Evidence-Grounded Scientific Research Agent
 
-Planning baseline, 2026-12-03. Independent portfolio project with a Phase 0 package and offline checks. Owner approval is required for scope changes. Recommended schedule: Dec 4–17, 2026 (4–6 hours/day). MVP Dec 10; V1.0 target Dec 17.
+ResearchPilot turns public literature questions into bounded investigations with evidence-linked findings and validated reports. The v0.1.0 candidate is in offline verification and release preparation.
 
 ## Start here
 1. This repository is public by explicit owner decision. Review licenses, secrets and data before every commit.
@@ -12,10 +12,10 @@ Planning baseline, 2026-12-03. Independent portfolio project with a Phase 0 pack
 ## Product goal
 A research question becomes a bounded, evidence-grounded literature investigation with reproducible search provenance, source-linked claims, limitations and a downloadable Markdown report. This is an exploratory literature assistant, not a systematic-review or clinical-advice system.
 
-## Planned stack
-Python 3.11 or 3.12; uv; LangChain/LangGraph; configurable LLM; httpx; Pydantic; SQLite; ChromaDB; MCP Python SDK; FastAPI; Streamlit; pytest; Ruff; Docker. Phase 0 uses Python 3.12 and locks only its development tools. Evaluate integration dependencies as their milestones begin. No real keys in repository. See architecture and evaluation protocol for explicit constraints.
+## Stack
+Python 3.12, uv, LangGraph, httpx, SQLite, ChromaDB, the MCP Python SDK, FastAPI, Streamlit, pytest and Ruff. See the [architecture](docs/ARCHITECTURE.md) for the graph and application boundary.
 
-## Run the Phase 0 checks
+## Run the lightweight offline checks
 
 Use Python 3.12 and uv (verified with uv 0.13.9) from the repository root.
 

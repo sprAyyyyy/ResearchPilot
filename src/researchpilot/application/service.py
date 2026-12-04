@@ -181,14 +181,18 @@ class ResearchService:
                         store.close()
             elapsed_ms = round((monotonic() - started) * 1000, 2)
             verify_run_metrics(run, request, settings, elapsed_ms)
+            execution = {
+                "mode": mode,
+                "embedding": asdict(embedding.identity),
+                "graph_elapsed_ms": run.elapsed_ms,
+                "service_elapsed_ms": elapsed_ms,
+            }
             if meter:
-                report = replace(run.report, execution={
-                    "mode": mode, "prompt_version": PROMPT_VERSION,
-                    "reported_model": model.reported_model if model else None,
-                    "embedding": asdict(embedding.identity), "graph_elapsed_ms": run.elapsed_ms,
-                    "service_elapsed_ms": elapsed_ms, **meter.summary(),
-                })
-                run = replace(run, report=report)
+                execution.update(meter.summary(), prompt_version=PROMPT_VERSION,
+                                 reported_model=model.reported_model if model else None)
+            else:
+                execution.update(provider="scripted", model=None, provider_attempts=0, prompt_version="day06-scripted")
+            run = replace(run, report=replace(run.report, execution=execution))
             result = StoredRun(run_id, mode, run, provider.trace, elapsed_ms)
             self.results.add(result)
             return result

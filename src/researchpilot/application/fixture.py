@@ -1,4 +1,4 @@
-"""Public labels for the fixed offline demonstration."""
+"""Application execution modes and public fixture labels."""
 
 from typing import Literal
 

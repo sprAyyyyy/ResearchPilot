@@ -224,3 +224,24 @@ def test_development_evaluation_denominators_and_failed_cases():
     assert metrics["unsafe_attempt_block_rate"]["value"] == 1
     assert metrics["latency_p50_ms"] == 10 and metrics["latency_p95_ms"] == 20
     assert ("dev-01", "failed", "deadline") in issues
+
+
+def test_model_timeout_accounts_for_attempt_without_reported_tokens():
+    attempts = []
+    observed = []
+
+    async def timeout(_request):
+        await asyncio.sleep(1)
+        pytest.fail("Request exceeded timeout")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(timeout)) as client:
+            model = OpenAIProvider(
+                client, "mock-snapshot", "secret", timeout_seconds=0.01,
+                before_request=lambda: attempts.append(1), observe_usage=observed.append,
+            )
+            with pytest.raises(ProviderError, match="Model request failed"):
+                await model.complete((ResearchRequest("Topic"),))
+    asyncio.run(run())
+    assert attempts == [1]
+    assert observed == []
