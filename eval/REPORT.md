@@ -15,3 +15,30 @@ adjudication. The adversarial question is a scripted replay condition without
 an unsafe tool attempt, so it does not measure unsafe-attempt blocking.
 No held-out cases were used. Real-model frozen-corpus and live exploratory
 conditions remain unexecuted.
+
+## Observed synthetic replay
+
+Run `day07a-final` used committed code
+`cd591bbb3481cb5d2e86847f2b77ad92e35396d9` and development SHA-256
+`7c80f4a31e348e8b7eaa6d8ad5df54dd7bc73feaf054e2f7e35b77e42cc2abfb`.
+The runtime used a fresh temporary Chroma index per case and local token-hash
+embeddings. The repository provides the original fixture text. External
+scientific sources and licenses are still unverified.
+
+| Observation | Result |
+|---|---|
+| Coverage | 5 attempted of 20 planned; 15 provisional exclusions, 0 missing rows |
+| Run outcomes | 4 complete, 1 partial, 0 failures, 0 timeouts |
+| Citation validity | 9/9 associations checked against accepted fixture evidence |
+| Macro Recall@5 | 1.000 over 3 eligible fixture cases |
+| End-to-end latency | P50 826.75 ms, P95 1,371.25 ms, nearest rank, n=5 |
+| Usage | 22 scripted adapter turns, 14 tool attempts, 0 external model attempts |
+| Task success | Pending independent adjudication, denominator 20 |
+| Semantic support | Pending, denominator 9 factual claims |
+| Correct and false abstention | Pending, denominators 1 insufficient and 4 answerable |
+| Tool choice and unsafe-attempt blocking | Unavailable, zero annotated calls |
+
+Artifacts are in `eval/runs/day07a-final/`. The runner writes
+`predictions.jsonl`, `metrics.json`, `config.json` and `errors.csv`. Run output
+directories are ignored by Git. These measurements describe a small
+synthetic fixture and support no inference about model accuracy.

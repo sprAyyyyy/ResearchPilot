@@ -873,3 +873,58 @@ The operator must inject one `AcademicAccess` object into one service process
 after owner approval. Restarting the process resets its authorization counter,
 so the operator must reconcile remaining run and monetary limits before
 creating a new grant.
+
+### Local verification, 2026-12-04 Pacific time
+
+Tested code and evaluation freeze:
+`cd591bbb3481cb5d2e86847f2b77ad92e35396d9`.
+
+| Check | Result | Exit |
+|---|---|---:|
+| Locked lightweight sync and Ruff | Passed | 0 each |
+| Locked lightweight pytest | 144 passed, 42 skipped | 0 |
+| Locked full CPU/RAG/semantic/MCP/graph/app sync and Ruff | Passed | 0 each |
+| Locked full pytest | 303 passed, 0 skipped | 0 |
+| Local CI XML gate | Required case names present and zero skipped | 0 |
+| Focused Day 6 app smoke, API/exports and Streamlit HTTP | 2 passed | 0 |
+| Focused Day 7 academic integration | 1 passed | 0 |
+| Seven offline demos | Passed | 0 each |
+| Development replay, `day07a-final` | Five replay cases, fifteen provisional rows retained | 0 |
+
+The initial Day 7 regression found an HTTP status mismatch for academic mode
+on the default app. The default route retains its legacy HTTP 422 and error
+body. The UI reads an explicit reason header when academic execution is
+disabled. An initial local invocation of the XML gate selected the wrong
+heredoc marker. Running the exact workflow script on the generated XML
+passed. The focused academic test uses mock model and OpenAlex HTTP,
+actual stdio MCP and LangGraph, and local token-hash embeddings with Chroma.
+The full suite separately checks the production MiniLM loader using locally
+generated test weights. The pinned pretrained cache was unavailable in the
+checked Day 7A locations.
+
+To reproduce the final locked check with Python 3.12 and uv 0.13.9:
+
+```sh
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+uv sync --locked
+uv run --locked --offline ruff check .
+uv run --locked --offline pytest -q
+
+export RUNNER_TEMP="$(mktemp -d)"
+uv sync --locked --extra rag --extra semantic --extra mcp --extra graph --extra app
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app ruff check .
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  pytest -q --junitxml="$RUNNER_TEMP/rag-tests.xml"
+python - <<'PY'
+from pathlib import Path
+from textwrap import dedent
+
+lines = Path(".github/workflows/ci.yml").read_text().splitlines()
+start = next(i for i, line in enumerate(lines) if line.strip() == "python - <<'PYTHON'") + 1
+end = next(i for i in range(start, len(lines)) if lines[i].strip() == "PYTHON")
+exec(compile(dedent(chr(10).join(lines[start:end])), "CI XML gate", "exec"))
+PY
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  python eval/run_dev.py --run-id reproduced-synthetic
+```

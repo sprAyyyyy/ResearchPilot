@@ -6,8 +6,8 @@ Overall gate is **blocked** pending Day 7B validation and owner review.
 |---|---|---|
 | Merged Day 6 reference and post-merge CI | Passed | Main at `a802c432135de5cd550b52122b3b0a1cf273c593`, [Offline checks](https://github.com/sprAyyyyy/ResearchPilot/actions/runs/47433846736) |
 | Academic adapter, stdio MCP, LangGraph, Chroma and exports | Passed offline | Mocked model and OpenAlex HTTP with local fixture embeddings; pinned offline MiniLM loading covered independently |
-| Default synthetic mode and report lifecycle | Passed on baseline | Day 7 regression evidence is recorded in the handoff |
-| Development case inventory and replay | Prepared | See the development report for measured replay results |
+| Default synthetic mode and report lifecycle | Passed offline | Both locked regressions, seven offline demos, and focused API and Streamlit smokes passed |
+| Development case inventory and replay | Passed offline | Frozen 20-case inventory and five synthetic replay cases; see the development report |
 | Independently verified scientific gold and frozen academic corpus | Blocked | Source and license verification is pending for 15 provisional cases |
 | Real-model tool-selection and report validation | Not yet tested | Requires owner-approved Day 7B and network access |
 | Project billing and academic quota preflight | Not yet tested | Published capabilities, rates and free-quota policy were inspected; account access still needs approval |
