@@ -6,7 +6,7 @@ from typing import Protocol
 
 import httpx
 
-from .schemas import Message, ModelReply, ResearchRequest, ToolCall, ToolResult
+from .schemas import InvestigationContext, Message, ModelReply, ResearchRequest, ToolCall, ToolResult
 from .tools import SEARCH_NAME, ToolRegistry
 
 OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
@@ -49,7 +49,7 @@ class OfflineProvider:
 
 
 def _encode_message(message: Message) -> dict:
-    if isinstance(message, ResearchRequest):
+    if isinstance(message, (ResearchRequest, InvestigationContext)):
         return {"role": "user", "content": json.dumps(asdict(message))}
     if isinstance(message, ToolResult):
         source = message.source
@@ -60,6 +60,8 @@ def _encode_message(message: Message) -> dict:
             "papers": [paper.as_observation() for paper in message.papers],
             "error": message.error,
         }
+        if message.source_issue is not None:
+            content["source_issue"] = asdict(message.source_issue)
         if message.retrieval is not None:
             content["retrieval"] = asdict(message.retrieval)
         return {

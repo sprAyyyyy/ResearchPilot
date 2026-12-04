@@ -1,7 +1,7 @@
 """Local MCP schemas and validation. Remote descriptions never reach the model."""
 
 import json
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime
 from typing import Literal
 
@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from ..academic import AcademicProvider, normalize_doi, openalex_id
 from ..documents import validate_paper_id
 from ..retrieval import EvidenceBackend, evidence_in_scope
-from ..schemas import Paper, ResearchRequest
+from ..schemas import Paper, ResearchRequest, SourceIneligible, SourceIssue
 from ..tools import SearchArguments, ToolRegistry, search_fixture_papers
 
 Mode = Literal["synthetic", "academic"]
@@ -27,6 +27,7 @@ class WireResult(BaseModel):
 
     source: Literal["synthetic_fixture", "openalex"]
     papers: tuple[Paper, ...]
+    retracted_paper_id: str | None = None
 
 
 def registry_for(
@@ -38,11 +39,18 @@ def registry_for(
     return ToolRegistry(fixture_search=None, academic=provider, paper_mode=mode, evidence=evidence)
 
 
+_FIXTURE_ABSTRACTS = {
+    "fixture-1": "In this fictional trial, the sparse setup ranked the target item first.",
+    "fixture-2": "In this fictional trial, the dense setup ranked the target item second.",
+}
+
+
 class FixtureProvider:
     async def search_papers(
         self, query: str, year_from: int | None = None, year_to: int | None = None, limit: int = 5,
     ) -> tuple[Paper, ...]:
-        return await search_fixture_papers(SearchArguments(query, limit, year_from, year_to))
+        papers = await search_fixture_papers(SearchArguments(query, limit, year_from, year_to))
+        return tuple(replace(paper, abstract=_FIXTURE_ABSTRACTS.get(paper.paper_id)) for paper in papers)
 
     async def get_paper(self, paper_id: str) -> Paper:
         validate_paper_id(paper_id, "synthetic")
@@ -109,6 +117,11 @@ def validate_papers(
         raise ValueError("invalid paper types") from None
     if result.source != source_for(mode):
         raise ValueError("invalid result source")
+    if result.retracted_paper_id is not None:
+        validate_paper_id(result.retracted_paper_id, mode)
+        if result.papers or result.retracted_paper_id != paper_id:
+            raise ValueError("Invalid retraction identity")
+        raise SourceIneligible(SourceIssue(result.retracted_paper_id, "retracted"))
     ids = {paper.paper_id for paper in result.papers}
     if len(ids) != len(rows) or (paper_id is not None and ids != {paper_id}):
         raise ValueError("invalid paper identity")

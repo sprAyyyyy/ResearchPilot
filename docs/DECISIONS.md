@@ -85,3 +85,36 @@
   to 250 surrogate-pair escapes, escaped property names, filters and JSON
   framing. Keep the decoded size, UTF-8, duplicate field, year and paper
   count checks. The default raw cap for other tools is unchanged.
+
+- D028. Pin official LangGraph 1.2.25 (MIT) in the optional `graph` extra.
+  The locked Python 3.12.14 full install uses LangChain Core 1.9.0 and
+  transitive LangSmith 0.16.8. The full LangChain package and new model
+  provider SDKs are absent. Lock comparison found 16 added versioned
+  packages and no removed or changed baseline versions. Local execution
+  explicitly disables LangSmith tracing and CI disables both tracing flags.
+  [Package metadata](https://pypi.org/project/langgraph/1.2.25/)
+- D029. Use sequential StateGraph updates, one shared attempt ledger,
+  explicit typed conditional edges, and runtime context for live services.
+  Recoverable tool failures become observations. Hard graph stops omit
+  unverified ledger entries and report the reason.
+- D030. Keep the source-span integrity and semantic assessment paths
+  independent. The report records assessment provenance and retains
+  unsupported or contradictory claims for review. Original synthetic
+  MCP abstracts exercise this path without external providers.
+- D031. Charge candidate and selection slots cumulatively through the
+  shared run budget. Reserve a selection before an index write and
+  retain the reservation after invalidation or a failed write.
+  All 16 new package-version entries come from the existing PyPI source.
+  The installed LangGraph distribution declares Python 3.10 or newer and
+  includes the MIT license.
+  [LangGraph 1.2.25 metadata](https://pypi.org/project/langgraph/1.2.25/)
+- D032. Represent a confirmed retraction as a content-free MCP singleton status
+  bound to the canonical work ID and corpus. Explicit production academic MCP
+  lookups bypass cached singleton records. A failed explicit lookup of a
+  selected source records freshness as unverified. Both outcomes quarantine
+  that source through the end of the run. Keep its reserved source slot and
+  the current local index snapshot. The report reconciles claims and references
+  against the filtered ledger.
+- D033. Keep JSON structured and extend the deterministic text renderer with
+  assessment source, claim and evidence associations, reference access levels,
+  missing objectives, source issues, limitations and actual budget counters.

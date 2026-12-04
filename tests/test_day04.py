@@ -418,6 +418,11 @@ def academic_abstract_peer(monkeypatch, tmp_path, processes):
     return _start_academic_peer(monkeypatch, tmp_path, "abstract")
 
 
+@pytest.fixture
+def academic_refresh_peer(monkeypatch, tmp_path, processes):
+    return _start_academic_peer(monkeypatch, tmp_path, "refresh")
+
+
 def _start_academic_peer(monkeypatch, tmp_path, access):
     marker = tmp_path / "requests"
     script = tmp_path / "academic_peer.py"
@@ -433,7 +438,7 @@ from researchpilot.mcp_integration.server import serve
 marker = Path(sys.argv[1])
 work = {"id": "https://openalex.org/W123", "title": "Mock academic metadata", "publication_year": 2024,
         "is_retracted": False, "primary_location": {"landing_page_url": "https://example.org/?token=private"}}
-if sys.argv[2] == "abstract":
+if sys.argv[2] in ("abstract", "refresh"):
     work["abstract_inverted_index"] = {"Academic": [0], "retrieval": [1]}
 
 def transport(request):
@@ -447,12 +452,21 @@ def transport(request):
     if request.url.path == "/works":
         return httpx.Response(200, json={"results": [work], "meta": {"count": 1}})
     assert request.url.path == "/works/W123"
+    state = marker.with_suffix(".state")
+    if state.exists():
+        mode = state.read_text()
+        if mode == "network_failure":
+            raise httpx.ConnectError("mock upstream unavailable", request=request)
+        if mode == "retracted":
+            return httpx.Response(200, json=work | {"is_retracted": True})
     return httpx.Response(200, json=work)
 
 async def main():
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
         cache = PaperCache(marker.with_suffix(".sqlite3"), 60)
-        await serve(OpenAlexProvider(http, api_key="mock-key", cache=cache, retries=0), "academic")
+        await serve(OpenAlexProvider(
+            http, api_key="mock-key", cache=cache, retries=0, refresh_singletons=sys.argv[2] == "refresh",
+        ), "academic")
 
 asyncio.run(main())
 """)
@@ -537,3 +551,102 @@ def test_mcp_registry_rejects_mismatched_evidence_corpus(mode):
         registry_for(provider, mode, evidence=backend)
     with pytest.raises(ValueError, match="Paper provider does not match registry mode"):
         registry_for(provider, backend.corpus, evidence=backend)
+
+
+def _run_graph_source_refresh(tmp_path, marker, change):
+    from researchpilot.research_demo import ScriptedAssessor, ScriptedPlanner
+    from researchpilot.research_graph import Dependencies, run_research
+    from researchpilot.research_report import Claim
+    from researchpilot.schemas import InvestigationContext, ToolResult
+
+    paper_id = "openalex:W123"
+
+    class Assessor(ScriptedAssessor):
+        async def assess(self, plan, answer, evidence):
+            if evidence:
+                assert len(evidence) == 1 and store.validate_evidence(evidence[0])
+                return (Claim("q1", "Scripted assessment of fixture text.", (evidence[0].evidence_id,), "supported"),)
+            return ()
+
+    class Investigator:
+        def __init__(self):
+            self.step = 0
+
+        async def complete(self, messages):
+            self.step += 1
+            last = messages[-1]
+            if self.step in (1, 6):
+                tool, arguments = SEARCH, {"query": "retrieval", "limit": 1}
+            elif self.step in (2, 5):
+                if self.step == 5:
+                    assert isinstance(last, InvestigationContext) and last.missing_subquestions == ("q2",)
+                    marker.with_suffix(".state").write_text(change)
+                tool, arguments = GET, {"paper_id": paper_id}
+            elif self.step == 3:
+                assert isinstance(last, ToolResult) and len(last.papers) == 1
+                tool, arguments = RETRIEVE_NAME, {"query": "retrieval", "paper_ids": [paper_id], "k": 1}
+            else:
+                assert isinstance(last, ToolResult)
+                if self.step == 4:
+                    assert last.retrieval and last.retrieval.evidence
+                if self.step == 7:
+                    assert not last.papers  # A still-cached search cannot restore this source.
+                return ModelReply(answer="Assess the current verified evidence.")
+            return ModelReply(calls=(ToolCall(f"step-{self.step}", tool, json.dumps(arguments)),))
+
+    store = ChromaEvidenceStore(tmp_path / "refresh-index", FakeEmbedding(), "academic")
+
+    async def run():
+        provider = MCPAcademicProvider("academic")
+        async with provider.connect():
+            registry = registry_for(provider, provider.mode, evidence=store)
+            deps = Dependencies(Investigator(), ScriptedPlanner(), Assessor(), registry, store)
+            result = await run_research(
+                ResearchRequest("What is supported?", max_papers=1), deps,
+                load_settings({"MAX_RESEARCH_RETRIES": "1"}),
+            )
+        return result, provider.trace
+
+    result, trace = asyncio.run(run())
+    assert any(event.evidence_ids for event in result.trace)
+    calls = [event.tool for event in trace if event.method == "tools/call" and event.request_id is not None]
+    assert calls == [SEARCH, GET, GET, SEARCH]
+    assert marker.read_text().splitlines() == ["/rate-limit", "/works", "/works/W123", "/works/W123"]
+    assert result.selected_count == result.candidate_count == 1
+    assert (result.report.status, result.report.termination) == ("partial", "search_limit")
+    assert not result.report.evidence and not result.report.references
+    assert result.report.missing_subquestions == ("q1", "q2")
+    (claim,) = result.report.findings
+    assert claim.assessment == "insufficient" and not claim.evidence_ids
+    (issue,) = result.report.source_issues
+    assert issue.paper_id == paper_id
+    assert f"{paper_id} — Mock academic metadata" not in result.report.render()
+    return issue, result
+
+
+@pytest.mark.skipif(find_spec("langgraph") is None or find_spec("chromadb") is None, reason="requires graph and RAG")
+def test_graph_stdio_source_retraction_invalidation(academic_refresh_peer, tmp_path, processes):
+    issue, result = _run_graph_source_refresh(tmp_path, academic_refresh_peer, "retracted")
+    assert issue.status == "retracted"
+    assert "confirmed retraction" in result.report.render()
+    assert processes[0].returncode == 0
+
+
+@pytest.mark.skipif(find_spec("langgraph") is None or find_spec("chromadb") is None, reason="requires graph and RAG")
+def test_graph_stdio_source_refresh_failure_is_not_retraction(academic_refresh_peer, tmp_path, processes):
+    issue, result = _run_graph_source_refresh(tmp_path, academic_refresh_peer, "network_failure")
+    assert issue.status == "freshness_unverified"
+    assert "confirmed retraction" not in result.report.render()
+    assert processes[0].returncode == 0
+
+
+def test_mcp_retraction_status_is_bound_to_the_requested_singleton():
+    from researchpilot.schemas import SourceIneligible
+
+    status = {"source": "openalex", "papers": [], "retracted_paper_id": "openalex:W123"}
+    with pytest.raises(SourceIneligible) as error:
+        validate_papers(status, "academic", paper_id="openalex:W123")
+    assert error.value.issue.status == "retracted"
+    for mode, expected in (("academic", None), ("academic", "openalex:W456"), ("synthetic", "fixture-1")):
+        with pytest.raises(ValueError):
+            validate_papers(status, mode, paper_id=expected)

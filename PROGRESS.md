@@ -11,7 +11,8 @@ Phase 0: design pack prepared; owner authorized public repository and initial do
 | Day 2 academic search | Implemented and verified | 2026-12-03. Branch `day/02-academic-search` from `689068c52f2dcfe010a0d6efe393ff18c2cce57f`. Locked sync, Ruff, and pytest exited 0 (78 passed). OpenAlex search and singleton lookup succeeded. Cache miss and hit reproduced. PR #3 review follow-up verified 83 passing offline tests. |
 | Day 3 RAG and evidence retrieval | Implemented and pretrained verification complete | Tested PR #4 source `46c9a8ab7f5563a2f852cb461b49a70a6472aefe`. Offline 384-dimensional unit embeddings verified. MiniLM macro Recall@5 1.0000 vs token hash 0.6667. Free-tier OpenAlex abstract retrieval and evidence integrity verified. Ruff passed and all 151 full CPU tests passed. |
 | Day 4 MCP server and client | Implemented and verified offline | Branch `day/04-mcp-integration` from verified main `97b05527a06faa58b5969e1df967ce47a72a7187`. Official SDK 2.3.0 negotiated `2026-07-28` over stdio. Ruff passed in both profiles. Lightweight suite 117 passed, 35 skipped. Full CPU/MCP suite 170 passed, zero skips. Four offline demos exited 0. Independent review fixes compose MCP papers with local RAG and support bounded escaped Unicode search. Review-fix rerun: 126 lightweight passed with 35 skips, and 182 full passed with zero skips. |
-| Day 5–6 core implementation | Pending | — |
+| Day 5 LangGraph research workflow | Implemented and verified offline | Branch `day/05-langgraph-workflow` from `f3429dbc49c4c8036c2a444c77c7fcf55d8f13b4`. Official LangGraph 1.2.25. Locked lightweight 126 passed, 36 skipped. Pre-submission full CPU/MCP/graph 221 passed, zero skips. Independent review fixes verified with 225 full tests, zero skips. All offline demos exited 0. |
+| Day 6 report and application | Pending | — |
 | Day 7 MVP | Not started | — |
 | Day 8–13 optimization and evaluation | Not started | — |
 | Day 14 release | Not started | — |

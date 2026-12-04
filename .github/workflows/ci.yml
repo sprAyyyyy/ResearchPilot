@@ -14,11 +14,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [lightweight, rag-semantic-mcp]
+        profile: [lightweight, rag-semantic-mcp-graph]
     env:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       HF_HUB_DISABLE_TELEMETRY: "1"
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -34,13 +36,13 @@ jobs:
           uv run --locked --offline ruff check .
           uv run --locked --offline pytest -q
       - name: Full locked CPU suite
-        if: matrix.profile == 'rag-semantic-mcp'
+        if: matrix.profile == 'rag-semantic-mcp-graph'
         run: |
-          uv sync --locked --extra rag --extra semantic --extra mcp
-          uv run --locked --offline --extra rag --extra semantic --extra mcp ruff check .
-          uv run --locked --offline --extra rag --extra semantic --extra mcp pytest -q --junitxml="$RUNNER_TEMP/rag-tests.xml"
+          uv sync --locked --extra rag --extra semantic --extra mcp --extra graph
+          uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph ruff check .
+          uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph pytest -q --junitxml="$RUNNER_TEMP/rag-tests.xml"
       - name: Require integration tests to run
-        if: matrix.profile == 'rag-semantic-mcp'
+        if: matrix.profile == 'rag-semantic-mcp-graph'
         run: |
           python - <<'PYTHON'
           import os
@@ -54,6 +56,10 @@ jobs:
               "test_stdio_startup_discovery_and_papers",
               "test_agent_uses_mcp_with_request_bounds",
               "test_host_registry_combines_mcp_papers_with_local_evidence",
+              "test_graph_stdio_chroma_research_route",
+              "test_graph_stdio_chroma_partial_route",
+              "test_graph_stdio_source_retraction_invalidation",
+              "test_graph_stdio_source_refresh_failure_is_not_retraction",
               "test_raw_protocol_rejections_and_legacy_connection",
               "test_request_timeout_sends_cancel_and_reaps_child",
               "test_cancellation_reaps_child_and_propagates",
