@@ -35,8 +35,13 @@ The async endpoint allows health and run reads while a graph awaits stdio
 or local worker work. The service owns the MCP connection, graph run, index
 and result publication. A single default admission slot encloses startup,
 execution, verification, and cleanup. The graph's 180-second deadline starts
-after preparation. Worker shutdown waits for native code already executing.
-An HTTP disconnect cancels the service task and lets its contexts unwind.
+after preparation. An HTTP disconnect cancels the service task. The service
+joins its native worker off the API event loop, preserving the join through
+repeated cancellation. Native work can finish after the graph deadline.
+Health stays available during the join while a second submission receives
+429. Chroma and temporary storage remain available until the worker exits.
+Before publication, the service checks counters against server and request
+limits and verifies that the two elapsed times are consistent.
 
 Streamlit runs the Python script again on widget events. A form gathers
 inputs and launches HTTP only when submitted. The session holds the current

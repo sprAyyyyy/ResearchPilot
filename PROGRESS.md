@@ -24,3 +24,7 @@ Record date, commit SHA, task status, exact commands, pass/fail evidence, known 
 Day 6 pre-submission review rechecked the locked profiles, added source-title
 validation and expired-run download feedback, and preserved
 [the Chromium demonstration and sample exports](docs/demo/day-06/).
+
+Day 6 independent review follow-up made native worker draining nonblocking
+through repeated cancellation and added final run metrics validation. The
+full CI gate now requires the localhost disconnect and health regression.

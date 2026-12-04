@@ -19,7 +19,7 @@ from ..research_report import ResearchReport, Usage
 from ..retrieval import ChromaEvidenceStore
 from ..schemas import ResearchRequest
 from .fixture import ASSESSMENT_NOTICE, DEMO_NOTICE, SNAPSHOT_NOTICE, Mode
-from .ledger import verify_report
+from .ledger import verify_report, verify_run_metrics
 
 
 class CapacityReached(Exception):
@@ -95,7 +95,7 @@ class ResearchService:
             with TemporaryDirectory(prefix="researchpilot-app-") as directory:
                 store = self._store_factory(Path(directory), FakeEmbedding(), "synthetic")
                 try:
-                    with local_work_scope():
+                    async with local_work_scope():
                         try:
                             async with provider.connect():
                                 registry = registry_for(provider, provider.mode, evidence=store)
@@ -115,7 +115,9 @@ class ResearchService:
                         run = replace(run, report=report)
                 finally:
                     store.close()
-            result = StoredRun(run_id, mode, run, provider.trace, round((monotonic() - started) * 1000, 2))
+            elapsed_ms = round((monotonic() - started) * 1000, 2)
+            verify_run_metrics(run, request, self._settings, elapsed_ms)
+            result = StoredRun(run_id, mode, run, provider.trace, elapsed_ms)
             self.results.add(result)
             return result
 

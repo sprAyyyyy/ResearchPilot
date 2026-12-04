@@ -2,7 +2,9 @@
 
 from typing import get_args
 
+from ..config import Settings
 from ..documents import validate_paper_id
+from ..research_graph import MAX_CANDIDATES, MAX_RESEARCH_ROUNDS, MAX_SELECTED, ResearchRun
 from ..research_report import Assessment, AssessmentSource, ResearchReport, Termination
 from ..retrieval import ChromaEvidenceStore, evidence_in_scope
 from ..schemas import ResearchRequest, validate_text
@@ -84,3 +86,23 @@ def verify_report(report: ResearchReport, request: ResearchRequest, store: Chrom
         raise InvalidReport("invalid_completion")
     # Also reject malformed Unicode and JSON values in ancillary metadata.
     report.to_json().encode("utf-8")
+
+def verify_run_metrics(run: ResearchRun, request: ResearchRequest, settings: Settings, service_ms: float) -> None:
+    usage = run.report.usage
+    counters = (
+        (usage.model_calls, settings.max_model_calls),
+        (usage.tool_calls, settings.max_tool_calls),
+        (usage.additional_search_rounds, min(settings.max_research_retries, MAX_RESEARCH_ROUNDS)),
+        (run.candidate_count, MAX_CANDIDATES),
+        (run.selected_count, min(MAX_SELECTED, request.max_papers)),
+    )
+    if any(type(value) is not int or not 0 <= value <= limit for value, limit in counters):
+        raise InvalidReport("invalid_run_counters")
+    evidence_sources = {item.paper_id for item in run.report.evidence}
+    if not max(len(run.report.references), len(evidence_sources)) <= run.selected_count <= run.candidate_count:
+        raise InvalidReport("inconsistent_source_counts")
+    if any(
+        type(elapsed) not in (int, float) or not 0 <= elapsed < float("inf")
+        for elapsed in (run.elapsed_ms, service_ms)
+    ) or service_ms < run.elapsed_ms:
+        raise InvalidReport("invalid_run_timings")

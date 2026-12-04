@@ -289,10 +289,12 @@ The service opens a per-run temporary Chroma store and actual synthetic MCP
 stdio session and invokes the Day 5 graph with one budget. Its deadline starts
 inside the graph. MCP discovery and cleanup, index setup, final verification
 and native cleanup contribute to a separate service elapsed time. A running
-native call must return before its resources can be closed. Local index work
-in the app uses a per-run worker whose lifetime ends before Chroma closes.
-The temp directory is removed before publishing the result and relinquishing
-admission. The structured graph and protocol event records contain fixed
+native call must return before its resources can be closed. The app serializes
+index operations on one worker per run. The service joins that worker off the
+API event loop and shields the join through repeated cancellation. Health and
+read routes remain responsive during the join. The admission slot stays held
+until Chroma closes and the temp directory is removed. Cleanup can exceed the
+graph deadline. The structured graph and protocol event records contain fixed
 statuses and identifiers, excluding raw tool payloads and provider errors.
 
 The acceptance verifier rejects inconsistent objective and claim IDs, citation
@@ -303,7 +305,11 @@ and only downgrades supported claims when their evidence associations fail.
 At the additional application boundary, integrity failures reject the whole
 report through a sanitized error. Claim IDs derive from the objective ID and
 claim text and are scoped to the report. They are stable across repeat fixture
-runs for the same finding.
+runs for the same finding. Before publishing a result, the service also checks
+final counters against server settings, request bounds and graph caps. Report
+sources must fit within the reserved selected-source count. Reserved slots
+can exceed the published source count after invalidation. Graph and service
+timings must be finite and nonnegative, with service time at least graph time.
 
 The repository retains the last 16 completed submissions per process in
 insertion order, including valid partial and failed reports. All are lost on

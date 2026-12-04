@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
+from uuid import UUID
 
 import httpx
 import pytest
@@ -24,15 +25,18 @@ from fastapi.testclient import TestClient  # noqa: E402
 from markdown_it import MarkdownIt  # noqa: E402
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+import researchpilot.local_work as native_work_module  # noqa: E402
+from researchpilot.application import service as application_service  # noqa: E402
 from researchpilot.application import ui  # noqa: E402
 from researchpilot.application.api import MAX_BODY_BYTES, create_app  # noqa: E402
 from researchpilot.application.fixture import EXAMPLE_QUESTION  # noqa: E402
-from researchpilot.application.ledger import InvalidReport, verify_report  # noqa: E402
+from researchpilot.application.ledger import InvalidReport, verify_report, verify_run_metrics  # noqa: E402
 from researchpilot.application.service import CapacityReached, ResearchService, ResultRepository  # noqa: E402
 from researchpilot.config import load_settings  # noqa: E402
 from researchpilot.local_work import local_work  # noqa: E402
 from researchpilot.mcp_integration.client import MCPAcademicProvider, MCPClientError  # noqa: E402
-from researchpilot.research_graph import run_research  # noqa: E402
+from researchpilot.research_graph import ResearchRun, run_research  # noqa: E402
+from researchpilot.research_report import ResearchReport, Usage  # noqa: E402
 from researchpilot.retrieval import ChromaEvidenceStore  # noqa: E402
 from researchpilot.schemas import ResearchRequest, SourceIssue  # noqa: E402
 
@@ -427,3 +431,133 @@ def test_http_admission_and_disconnect_cleanup(children):
             assert cancelled.wait(5)
     assert len(children) == 1
     assert children[0].returncode is not None
+
+
+def test_http_stays_responsive_while_cancelled_native_work_drains(children, monkeypatch):
+    entered = threading.Event()
+    draining = threading.Event()
+    release = threading.Event()
+    worker_checked = threading.Event()
+    request_finished = threading.Event()
+    stores = []
+    workers = []
+    owner = []
+    executor_type = native_work_module.ThreadPoolExecutor
+
+    class ObservedExecutor(executor_type):
+        def shutdown(self, *args, **kwargs):
+            draining.set()
+            super().shutdown(*args, **kwargs)
+
+    monkeypatch.setattr(native_work_module, "ThreadPoolExecutor", ObservedExecutor)
+
+    def store_factory(path, *args):
+        store = ChromaEvidenceStore(path, *args)
+        stores.append((path, store))
+        return store
+
+    async def runner(request, dependencies, settings):
+        if owner:
+            return await run_research(request, dependencies, settings)
+
+        def native():
+            workers.append(threading.current_thread())
+            entered.set()
+            if release.wait(15) and stores[0][0].is_dir() and dependencies.store._collection.count() == 0:
+                worker_checked.set()
+
+        owner.append((asyncio.get_running_loop(), asyncio.current_task()))
+        await local_work(native)
+        raise AssertionError("Disconnected research continued")
+
+    app = create_app(ResearchService(store_factory=store_factory, runner=runner))
+
+    async def observe_disconnected_request(scope, receive, send):
+        try:
+            await app(scope, receive, send)
+        finally:
+            if (b"x-test-disconnect", b"yes") in scope.get("headers", ()):
+                request_finished.set()
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        with live_server(observe_disconnected_request, listener):
+            port = listener.getsockname()[1]
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5, trust_env=False) as client:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
+                        body = json.dumps(PAYLOAD).encode()
+                        connection.sendall((
+                            "POST /research HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                            f"X-Test-Disconnect: yes\r\nContent-Length: {len(body)}\r\n\r\n"
+                        ).encode() + body)
+                        assert entered.wait(10)
+                    assert draining.wait(10)
+                    loop, task = owner[0]
+                    loop.call_soon_threadsafe(task.cancel)
+                    assert client.get("/health").status_code == 200
+                    loop.call_soon_threadsafe(task.cancel)
+                    assert client.post("/research", json=PAYLOAD).status_code == 429
+                    assert not request_finished.is_set()
+                    path, store = stores[0]
+                    assert path.is_dir() and not store._client._closed
+                    assert children[0].returncode is not None
+                finally:
+                    release.set()
+                assert request_finished.wait(10)
+                assert worker_checked.is_set()
+                assert task.cancelled()
+                assert not workers[0].is_alive()
+                assert store._client._closed and not path.exists()
+                assert client.post("/research", json=PAYLOAD).status_code == 200
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("model_calls", True), ("model_calls", -1), ("model_calls", 3),
+    ("tool_calls", 1.5), ("tool_calls", 4),
+    ("additional_search_rounds", 3), ("additional_search_rounds", -1),
+    ("candidate_count", True), ("candidate_count", 21), ("candidate_count", 0),
+    ("selected_count", False), ("selected_count", 3),
+    ("elapsed_ms", float("nan")), ("elapsed_ms", -1), ("elapsed_ms", 11),
+    ("service_ms", float("inf")), ("service_ms", -1),
+])
+def test_final_metrics_reject_malformed_values(field, value):
+    settings = load_settings({"MAX_MODEL_CALLS": "2", "MAX_TOOL_CALLS": "3", "MAX_RESEARCH_RETRIES": "4"})
+    report = ResearchReport(
+        REQUEST.question, "partial", (), (), "scripted", (), (), (), (), (), Usage(2, 3, 2), "search_limit",
+    )
+    run = ResearchRun(report, (), 1, 1, 10)
+    service_ms = 10
+    if field in ("model_calls", "tool_calls", "additional_search_rounds"):
+        run = replace(run, report=replace(report, usage=replace(report.usage, **{field: value})))
+    elif field == "service_ms":
+        service_ms = value
+    else:
+        run = replace(run, **{field: value})
+    with pytest.raises(InvalidReport):
+        verify_run_metrics(run, REQUEST, settings, service_ms)
+
+
+def test_metrics_publication_rejects_ledger_count_and_accepts_reserved_sources(monkeypatch):
+    run_id = UUID(int=1)
+    monkeypatch.setattr(application_service, "uuid4", lambda: run_id)
+    selected_count = 0
+
+    async def runner(request, dependencies, settings):
+        run = await run_research(request, dependencies, settings)
+        return replace(run, candidate_count=2, selected_count=selected_count)
+
+    with TestClient(create_app(ResearchService(runner=runner))) as client:
+        response = client.post("/research", json={**PAYLOAD, "mode": "partial"})
+        assert response.status_code == 500
+        assert response.json() == {"error": {"code": "research_execution_error"}}
+        assert client.get(f"/runs/{run_id.hex}").status_code == 404
+        for format in ("json", "markdown"):
+            assert client.get(f"/runs/{run_id.hex}/report", params={"format": format}).status_code == 404
+
+        selected_count = 2
+        response = client.post("/research", json={**PAYLOAD, "mode": "partial"})
+        assert response.status_code == 200
+        result = response.json()
+        assert result["report"]["status"] == "partial"
+        assert len(result["report"]["references"]) == 1 < result["selected_count"]

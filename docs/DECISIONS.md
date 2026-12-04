@@ -143,3 +143,9 @@
   quoted evidence. Keep titles out of content hashes and identity keys.
   Preserve a small verified browser capture set and the matching synthetic
   downloads under `docs/demo/day-06/`.
+
+- D038 (Day 6 independent review): Keep one index worker per run. Join it
+  off the event loop and shield the join from repeated cancellation, then
+  close Chroma and delete the temp directory before releasing admission.
+  Check final usage, reserved source counts and monotonic elapsed metrics
+  against the existing graph caps and server settings before publication.

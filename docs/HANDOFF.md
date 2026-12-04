@@ -829,3 +829,34 @@ The Chromium replay used loopback ports 18001 and 8502. It rendered Swagger
 OpenAPI 3.1, displayed both report states and validation feedback, and
 downloaded and compared the sample exports. Browser HTTP requests stayed
 on loopback. [Actual demonstration captures and exports](demo/day-06/)
+
+### Independent review follow-up for PR #7
+
+The owned index executor serializes native operations. On cancellation, the
+service joins it from another thread and shields the join until it finishes.
+This keeps the API event loop available and preserves cancellation after the
+worker exits. MCP teardown, Chroma close and temp-directory removal precede
+admission release. Cleanup can run beyond the graph deadline.
+
+The new localhost test holds a worker with synchronization events, disconnects
+its HTTP client, and observes the executor enter shutdown. It cancels the owning
+task again while the worker is held, verifies health returns 200 and a second
+submission returns 429, then confirms that the worker can still query its
+Chroma index. After release the test verifies that the worker and MCP child
+have exited, Chroma has closed, the temp directory is gone, and a later
+submission returns 200. The full CI XML gate requires this test.
+
+At publication the service checks integer usage against its configured caps
+and the graph's hard re-search cap. Candidate and selected-source counters
+must respect graph and request bounds. Report references and distinct evidence
+sources must fit within reserved selection slots, including when a source has
+been invalidated. Graph and service timings must be finite and nonnegative,
+and the service elapsed time must cover the graph elapsed time. Invalid
+results return a sanitized 500 and neither report export can read them.
+
+Re-running the locked commands above exited 0 in both profiles, including
+both Ruff checks. Lightweight pytest had 126 passed and 37 skipped. Full
+CPU pytest had 279 passed and zero skipped. Day 6 targeted pytest had 54
+passed and zero skipped. The local XML gate, all seven offline demos,
+the localhost and Streamlit integration tests, and the Chromium loopback
+smoke exited 0. Existing browser captures and sample exports are unchanged.
