@@ -42,3 +42,23 @@ Artifacts are in `eval/runs/day07a-final/`. The runner writes
 `predictions.jsonl`, `metrics.json`, `config.json` and `errors.csv`. Run output
 directories are ignored by Git. These measurements describe a small
 synthetic fixture and support no inference about model accuracy.
+
+## Owner review replay
+
+The committed bundle at [eval/artifacts/day07a-review](artifacts/day07a-review/)
+contains all 20 rows, the complete exclusion list, metrics and configuration.
+Its evaluated revision is `327e84e9b8c11ef28ba82e2fea716df5087e15e7`.
+It used the original frozen dataset, corpus hashes, embedding, scripted
+adapters and limits. The comparison matched every prediction and exclusion
+apart from timings. The repeated wall-time P50/P95 were 785.19/1,132.93 ms
+for five attempts. Counts and non-latency metrics matched the original
+run. All excerpts are project-original synthetic fixtures. The tracked
+configuration omits credential fields.
+
+From that revision, with the full locked profile installed and a clean
+checkout, run:
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  python eval/run_dev.py --run-id review-reproduction
+```

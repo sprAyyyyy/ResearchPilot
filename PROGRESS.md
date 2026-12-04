@@ -32,3 +32,7 @@ full CI gate now requires the localhost disconnect and health regression.
 Day 7A owner review added a durable authorization journal, a separate second-run
 approval, an explicit standard processing tier, free-quota preflight and a
 one-shot live procedure. Live execution and scientific release gates remain blocked.
+
+Owner review reverified both locked profiles. Lightweight: 147 passed and 44
+skipped. Full CPU: 308 passed and zero skipped. The complete synthetic replay
+bundle is tracked under `eval/artifacts/day07a-review/`.

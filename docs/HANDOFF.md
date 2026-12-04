@@ -926,3 +926,18 @@ PY
 uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
   python eval/run_dev.py --run-id reproduced-synthetic
 ```
+
+### Owner review verification
+
+On code revision `327e84e9b8c11ef28ba82e2fea716df5087e15e7`, both locked
+syncs and Ruff passed. The lightweight run passed 147 tests with 44
+skipped. The full run passed all 308 tests with zero skips. The CI XML
+gate, all seven demos, two Day 6 application smoke tests, the mocked Day 7
+academic integration and the development replay exited 0. The exact
+free-quota boundary is calculated with decimal arithmetic. A focused
+regression caught binary floating-point rounding at $0.036 before the fix.
+
+The [tracked evaluation bundle](../eval/artifacts/day07a-review/) carries the
+verified frozen corpus and full case accounting. The [operator workflow](RELEASE_GATE.md#operator-workflow-after-approval) remains conditional on
+project pricing, verified input-token limits, access, cache provisioning
+and live authorization.
