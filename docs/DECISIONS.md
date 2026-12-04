@@ -16,3 +16,21 @@
 - D014: Use an original synthetic fixture corpus and a scripted provider for the default demo. Add HTTPX 0.28.1 (BSD-3-Clause) for a cancellable, explicitly launched OpenAI Chat Completions smoke at a fixed HTTPS endpoint. Locked additions are httpcore and idna (BSD-3-Clause), h11 and anyio (MIT), certifi (MPL-2.0), and typing-extensions (PSF-2.0). The smoke sends a fixed public demo question and synthetic observations, with no automatic retries, no provider text in CLI output, and no default model or paid execution.
 - D015: Use the existing HTTPX installation and an injectable read-only OpenAlex provider. Accept only OpenAlex work IDs for lookup, basic paging bounded to three pages for search, and retain the first ranked match across repeated normalized DOIs or work IDs. Use fixed error codes and no redirects. Free-tier authenticated searches check the documented quota endpoint before spending from the daily allowance. Use the optional environment binding without logging credential-bearing URLs.
 - D016: Cache successful normalized responses, including valid empty results, in local SQLite. Use a provider/schema/request key, atomic upsert, and a default TTL of 24 hours. Preserve the original retrieval timestamp on a hit. The cache contains no credential material and ignored local database files are excluded from version control. Keep metadata and abstract availability independent of the provider's open-access flag. OpenAlex data is CC0 according to its pricing documentation.
+- D017: Add locked optional extras `rag` (ChromaDB 1.5.9, Apache-2.0) and
+  `semantic` (Sentence Transformers 5.2.3 and Transformers 4.57.6,
+  Apache-2.0, with Torch 2.10.0, BSD-3-Clause). uv resolves CPU wheels from
+  the explicit PyTorch CPU index on Linux and Windows. Day 3 verified Linux
+  on Python 3.12.14 and Torch 2.10.0+cpu.
+- D018: Pin the Apache-2.0 MiniLM snapshot at
+  `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`. Use CPU, safetensors, normalized
+  384-dimensional embeddings, local-only cache loading, and disabled remote
+  code. Its 256-token input includes two special tokens. Begin with 180
+  content tokens and 30 tokens of overlap. Record fake token-hash runs
+  independently of real embeddings.
+- D019: Preserve original source slices with half-open Unicode offsets and
+  separate source and excerpt hashes. Publish one active abstract revision
+  per paper and collection in the SQLite manifest after vector upsert.
+  Chroma cosine queries filter against that manifest. Model/revision,
+  dimension, tokenizer capacity, chunk configuration and corpus partition
+  vector collections. Abstract-specific rights remain unknown unless
+  provided explicitly. Fixture labels are maintained end to end.

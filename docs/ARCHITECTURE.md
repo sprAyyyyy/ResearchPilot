@@ -72,3 +72,63 @@ Singleton lookups compare the canonical requested and returned work IDs before
 writing to cache. A mismatched ID or HTTP redirect is rejected, including a
 merged work served under a different ID. Cache schema version 2 isolates
 records written before the identity check.
+
+## Day 3 implementation
+
+```mermaid
+flowchart LR
+    P[OpenAlex Paper records] --> I[Explicit abstract ingestion]
+    F[Original synthetic Paper fixtures] --> I
+    I --> C[Tokenizer-aware source slices]
+    C --> E[Local embedding provider]
+    E --> V[Chroma cosine collection]
+    I --> M[SQLite source manifest]
+    T[ToolRegistry retrieve_evidence] --> R[Corpus-scoped retrieval]
+    R --> V
+    R --> M
+    R --> S[Validated Evidence records]
+```
+
+`documents.ingest_abstract` validates provider, access level, and stable
+paper ID. OpenAlex input comes from Day 2's reconstructed abstract in
+`Paper.abstract`. The store uses that string verbatim. Fixture input is
+original text in its own namespace. Ingest paper records explicitly before
+retrieval. Search and lookup alone populate the Day 2 response cache.
+
+Offsets use Python Unicode code points and a half-open interval `[start, end)`
+in `SourceDocument.text`. This is the post-reconstruction text for OpenAlex
+and the original fixture text for synthetic input. Hashes use UTF-8 bytes.
+Paper ID, section, and source hash identify a document revision. Document
+ID, offsets, and chunking version identify a chunk. An evidence ID derives
+from the chunk ID, independent of query, rank, and score. Unknown
+abstract-specific rights stay null, including when OpenAlex supplies a
+license for an article location. A trusted `Paper.license` value is
+preserved when present.
+
+`retrieval.ChromaEvidenceStore` supplies vectors explicitly and sets cosine
+distance (`1 - cosine_similarity`). Returned scores are similarities in
+[-1, 1], with higher values ranking nearer. The collection identity includes
+corpus namespace, embedding identity (model, revision, dimension and content
+token capacity), and chunking version. Chroma stores vectors and immutable
+chunk metadata. The adjacent SQLite manifest stores canonical source text,
+provenance and active chunk boundaries. Document updates stage all new
+vectors before switching the active manifest, then prune previous chunks.
+Only active IDs participate in queries. An interrupted ingest may leave
+inactive rows until the paper is ingested again. A later successful ingest
+wins. SQLite serializes local manifest and index operations. Run a single
+owning process per index path.
+
+Retrieval requires 1–20 selected stable IDs and accepts up to 10 evidence
+spans per call. The registry also applies the request's paper budget. A
+completely empty index returns no evidence for well-formed IDs in its
+namespace. Once populated, unknown IDs are rejected. The same registry
+advertises and dispatches the tool, and it only registers retrieval with an
+explicit matching backend. A worker thread keeps local vector queries off
+the agent event loop. A deadline can discard a pending tool result while
+the current native operation finishes in the background.
+
+Evidence validation resolves the current paper and document, recomputes
+source and excerpt hashes and chunk identity, and checks the exact source
+slice and recorded provenance. Rank and score describe a retrieval run.
+These checks establish source-span integrity. Claim support requires a
+separate assessment of meaning, scope and context.
