@@ -232,8 +232,8 @@ requests with HTTP 403. The local-only demonstration with an empty cache
 exited 1 before OpenAlex search. The adapter passed mocked encode and
 tokenizer contracts, the actual library's empty-cache test, and an actual
 Sentence Transformers encode with generated test-only random weights.
-Real MiniLM inference and real semantic retrieval metrics remain unmeasured.
-No weights were downloaded and no live OpenAlex requests were made on Day 3.
+That initial run stopped before downloading weights or calling OpenAlex.
+See the completed pretrained verification below for measured results.
 
 If the owner explicitly approves downloading this model and the restricted
 network permits the pinned files, provision the snapshot in the ignored
@@ -241,7 +241,9 @@ cache directory. The download command is separate from inference.
 
 ```sh
 uv sync --locked --extra rag --extra semantic
-uv run --locked --offline --extra rag --extra semantic hf download \
+env -u HF_HUB_OFFLINE -u TRANSFORMERS_OFFLINE \
+  HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+  uv run --locked --offline --extra rag --extra semantic hf download \
   sentence-transformers/all-MiniLM-L6-v2 \
   --revision c9745ed1d9f207416be6d2e6f8de32d1f16199bf \
   --cache-dir .cache/hf \
@@ -364,3 +366,94 @@ HF_HUB_OFFLINE=1 uv run --locked --offline --extra rag --extra semantic \
 The evaluator reports model setup, index build and per-query timings with
 ranked evidence IDs. Use the explicit OpenAlex demo above for a separate
 free-tier academic abstract run.
+
+### Initial pretrained verification attempt, 2026-12-03
+
+PR #4 and remote branch `day/03-rag-engine` resolved to
+`46c9a8ab7f5563a2f852cb461b49a70a6472aefe`. A separate checkout kept the
+existing workspace checkout intact.
+
+Cloud reported the restricted policy enforced with `huggingface.co` and
+`api.openalex.org` allowed. An anonymous HEAD for the pinned
+`model.safetensors` returned HTTP 302 at `huggingface.co`. A HEAD to the
+redirect target failed during proxy CONNECT with 403 Forbidden. The exact
+hostname is `us.aws.cdn.hf.co`. No weights were transferred. The offline
+demo with an empty `.cache/hf` exited 1 at model loading. The pretrained
+inference, semantic comparison, and abstract retrieval demo remain pending
+until the file host is allowed. The existing OpenAlex free-quota preflight
+passed using only the free `/rate-limit` endpoint. No works search ran.
+
+```sh
+uv sync --locked --extra rag --extra semantic
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+uv run --locked --offline --extra rag --extra semantic ruff check .
+uv run --locked --offline --extra rag --extra semantic pytest -q -rs
+uv run --locked --offline --extra rag --extra semantic python eval/day03_fixture.py
+```
+
+Sync, Ruff, pytest and the token-hash fixture exited 0. Pytest reported
+151 passed, zero skips, in 12.79 seconds. The baseline reproduced the
+recorded rankings over seven documents, seven chunks, and three queries.
+Macro Recall@5 and MRR@5 were 2/3, and micro Recall@5 was 4/5.
+
+After access is granted, repeat the HEAD probe before downloading. Use
+the pinned download command above with `HF_HUB_DISABLE_XET=1` and
+`HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, with the two offline flags unset for
+the download. After provisioning, restore both offline flags and run
+the two demos above. Then run the same fixture with
+`--model-cache .cache/hf` to measure the pretrained comparison against
+the frozen labels.
+
+### Completed pretrained verification, 2026-12-03
+
+Verification used PR #4 source commit `46c9a8ab7f5563a2f852cb461b49a70a6472aefe`.
+After the allowlist update, anonymous HEAD succeeded with HTTP 302 at
+`huggingface.co` and HTTP 200 at `us.aws.cdn.hf.co`. The pinned download
+command above exited 0 with Xet and implicit tokens disabled. The
+90,868,376-byte model file had SHA-256
+`53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db`.
+
+With both offline flags enabled and Python socket connections and DNS
+blocked, MiniLM loaded on CPU from the pinned local cache and encoded
+three texts. All vectors had 384 finite components. Their L2 norms were
+1.000000060, 1.000000026, and 1.000000058. The synthetic MiniLM demo
+exited 0 and verified all three evidence spans.
+
+The fixture commands above ran sequentially in fresh processes. The
+original seven documents, seven chunks, three queries and exact
+relevance labels were used for both embedders. Parentheses show
+relevant hits over labels, reciprocal rank, and query time in ms.
+
+| Query | Token hash top 5 (hits, RR, ms) | Pretrained MiniLM top 5 (hits, RR, ms) |
+|---|---|---|
+| `amber compass observatory` | compass, lantern, piano, clock, kite (2/2, 1, 1.83) | compass, lantern, clock, kite, train (2/2, 1, 10.22) |
+| `midnight clock train` | clock, train, piano, lantern, kite (2/2, 1, 1.47) | train, clock, compass, piano, lantern (2/2, 1, 9.80) |
+| `fruit trees` | clock, train, lantern, piano, kite (0/1, 0, 1.56) | orchard, kite, clock, lantern, compass (1/1, 1, 10.96) |
+
+| Embedder | Macro Recall@5 | Micro Recall@5 | MRR@5 | Setup (s) | Index build (s) | Total query time (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Token hash | 0.6667 | 0.8000 | 0.6667 | 0.000001 | 0.528 | 4.87 |
+| MiniLM | 1.0000 | 1.0000 | 1.0000 | 3.688226 | 0.786 | 30.97 |
+
+Each run verified its returned fixture evidence. Query timing covers
+embedding and Chroma retrieval and excludes evidence verification.
+These are single-run CPU timings on a small synthetic development set.
+
+The explicit live OpenAlex command above passed the adapter's free-quota
+gate and returned 5 normalized records, yielding 4 indexed abstracts and
+5 chunks. The model ran locally. The demo exited 0 and the following abstract spans
+passed both built-in evidence validation and a separate recomputation
+of the source slice, source and excerpt SHA-256, and document, chunk
+and evidence IDs. Offsets are half-open Unicode code point ranges.
+
+| Rank | Work | Offsets | Evidence ID | Source SHA-256 | Excerpt SHA-256 |
+|---:|---|---|---|---|---|
+| 1 | [W1660390307](https://openalex.org/W1660390307) | `[0, 718)` | `evidence:619497866a381dac38a4c020e42843aba164baa78f113152742e6ebbfac737f8` | `c26b0802ee4a2a956ae51203e9cf81a7a60e9246e6dcb04959bce5dc91801803` | `c26b0802ee4a2a956ae51203e9cf81a7a60e9246e6dcb04959bce5dc91801803` |
+| 2 | [W4213009331](https://openalex.org/W4213009331) | `[0, 974)` | `evidence:9502452ff8f2cd491c8c5f4da60048259f813f1ede645a2c7dba89e49886b680` | `ea9402337b2d49876f6d27aee57283fa15ef47938eb5497037697490bbaeaaad` | `ea9402337b2d49876f6d27aee57283fa15ef47938eb5497037697490bbaeaaad` |
+| 3 | [W1532325895](https://openalex.org/W1532325895) | `[0, 974)` | `evidence:e01cc18310c5805e0e81844ca11e6bc09eea82b4884895db789386fa246399bf` | `ea9402337b2d49876f6d27aee57283fa15ef47938eb5497037697490bbaeaaad` | `ea9402337b2d49876f6d27aee57283fa15ef47938eb5497037697490bbaeaaad` |
+
+The OpenAlex run verified abstract retrieval and evidence integrity.
+Ranks 2 and 3 had identical abstract text under distinct OpenAlex work IDs.
+The run used abstracts and included no academic relevance judgments. No paid API calls
+were made. Local full-profile Ruff and pytest exited 0 with 151 tests
+passed, zero skips, in 7.45 seconds.
