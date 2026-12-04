@@ -1,9 +1,11 @@
-"""Read-only search over original, entirely synthetic fixture records."""
+"""Allowlisted academic tools and the synthetic fixture search."""
 
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from .schemas import Paper, ResearchRequest, validate_filters, validate_text
+from .academic import AcademicProvider, openalex_id
+from .schemas import Paper, ResearchRequest, ToolCall, ToolResult, validate_filters, validate_text
 
 SEARCH_NAME = "search_fixture_papers"
 SEARCH_SPEC = {
@@ -45,13 +47,17 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
-def parse_search_arguments(raw: str, request: ResearchRequest) -> SearchArguments:
+def _parse_object(raw: str) -> dict:
     if len(raw) > 2048:
         raise ValueError("Arguments exceed size limit")
     fields = json.loads(raw, object_pairs_hook=_unique_fields)
     if not isinstance(fields, dict):
         raise ValueError("Arguments must be an object")
-    args = SearchArguments(**fields)
+    return fields
+
+
+def parse_search_arguments(raw: str, request: ResearchRequest) -> SearchArguments:
+    args = SearchArguments(**_parse_object(raw))
     return SearchArguments(
         query=args.query,
         limit=min(args.limit, request.max_papers),
@@ -75,3 +81,46 @@ async def search_fixture_papers(args: SearchArguments) -> tuple[Paper, ...]:
         and (args.year_to is None or paper.year <= args.year_to)
     )
     return tuple(matches)[:args.limit]
+
+
+SearchTool = Callable[[SearchArguments], Awaitable[tuple[Paper, ...]]]
+
+
+class ToolRegistry:
+    def __init__(
+        self, fixture_search: SearchTool, academic: AcademicProvider | None = None,
+    ) -> None:
+        self._tools = {SEARCH_NAME: (parse_search_arguments, fixture_search, None)}
+        if academic is not None:
+            async def search(args: SearchArguments) -> tuple[Paper, ...]:
+                return await academic.search_papers(args.query, args.year_from, args.year_to, args.limit)
+
+            async def get(paper_id: str) -> tuple[Paper, ...]:
+                return (await academic.get_paper(paper_id),)
+
+            self._tools["search_papers"] = (parse_search_arguments, search, "openalex")
+            self._tools["get_paper"] = (_parse_get_arguments, get, "openalex")
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._tools
+
+    async def execute(self, call: ToolCall, request: ResearchRequest) -> ToolResult:
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return ToolResult(call.call_id, error="unknown_tool")
+        parse, execute, source = tool
+        try:
+            args = parse(call.arguments, request)
+        except (ValueError, TypeError, RecursionError):
+            return ToolResult(call.call_id, error="invalid_arguments", source=source)
+        try:
+            return ToolResult(call.call_id, await execute(args), source=source)
+        except Exception:
+            return ToolResult(call.call_id, error="tool_failure", source=source)
+
+
+def _parse_get_arguments(raw: str, request: ResearchRequest) -> str:
+    fields = _parse_object(raw)
+    if fields.keys() != {"paper_id"}:
+        raise ValueError("Expected exactly one paper_id argument")
+    return openalex_id(fields["paper_id"])

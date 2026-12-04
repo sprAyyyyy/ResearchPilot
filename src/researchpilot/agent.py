@@ -1,17 +1,16 @@
 """Execute model proposals within local authorization and resource limits."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from .academic import AcademicProvider
 from .config import Settings
 from .providers import ModelProvider, ProviderError
-from .schemas import Message, Paper, ResearchRequest, ToolCall, ToolResult
-from .tools import SEARCH_NAME, SearchArguments, parse_search_arguments, search_fixture_papers
+from .schemas import Message, ResearchRequest
+from .tools import SEARCH_NAME, SearchTool, ToolRegistry, search_fixture_papers
 
 StopReason = Literal["complete", "model_limit", "tool_limit", "deadline", "provider_error"]
-SearchTool = Callable[[SearchArguments], Awaitable[tuple[Paper, ...]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,28 +22,15 @@ class RunResult:
     trace: tuple[str, ...]
 
 
-async def _execute(
-    call: ToolCall, request: ResearchRequest, search: SearchTool,
-) -> ToolResult:
-    if call.name != SEARCH_NAME:
-        return ToolResult(call.call_id, error="unknown_tool")
-    try:
-        args = parse_search_arguments(call.arguments, request)
-    except (ValueError, TypeError, RecursionError):
-        return ToolResult(call.call_id, error="invalid_arguments")
-    try:
-        return ToolResult(call.call_id, await search(args))
-    except Exception:
-        return ToolResult(call.call_id, error="tool_failure")
-
-
 async def run_agent(
     request: ResearchRequest,
     provider: ModelProvider,
     settings: Settings,
     *,
     search: SearchTool = search_fixture_papers,
+    academic: AcademicProvider | None = None,
 ) -> RunResult:
+    registry = ToolRegistry(search, academic)
     messages: list[Message] = [request]
     trace: list[str] = []
     model_calls = tool_calls = 0
@@ -80,13 +66,14 @@ async def run_agent(
                         trace.append(f"model {model_calls} call {position}: tool_limit")
                         return finish("tool_limit")
                     tool_calls += 1
-                    tool = SEARCH_NAME if call.name == SEARCH_NAME else "unrecognized_tool"
+                    tool = call.name if call.name in registry else "unrecognized_tool"
                     trace.append(f"tool {tool_calls}: {tool} requested")
-                    observation = await _execute(call, request, search)
+                    observation = await registry.execute(call, request)
                     if loop.time() >= expires_at:
                         return finish("deadline")
                     messages.append(observation)
-                    detail = observation.error or f"ok ({len(observation.papers)} fixtures)"
+                    kind = "fixtures" if tool == SEARCH_NAME else "papers"
+                    detail = observation.error or f"ok ({len(observation.papers)} {kind})"
                     trace.append(f"tool {tool_calls}: {detail}")
             return finish("model_limit")
     except TimeoutError:

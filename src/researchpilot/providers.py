@@ -32,7 +32,7 @@ class OfflineProvider:
         if isinstance(last, ToolResult):
             if last.error:
                 return ModelReply(answer=f"Fixture search failed ({last.error}).")
-            titles = ", ".join(paper.title for paper in last.papers)
+            titles = ", ".join(paper.title for paper in last.papers if paper.title)
             return ModelReply(answer=f"Synthetic fixture matches: {titles or 'none'}.")
         raise ProviderError("Unexpected demo turn")
 
@@ -41,11 +41,14 @@ def _encode_message(message: Message) -> dict:
     if isinstance(message, ResearchRequest):
         return {"role": "user", "content": json.dumps(asdict(message))}
     if isinstance(message, ToolResult):
+        source = message.source
+        if source is None and not message.error:
+            source = message.papers[0].source if message.papers else "synthetic_fixture"
         return {
             "role": "tool",
             "tool_call_id": message.call_id,
             "content": json.dumps({
-                "source": "synthetic_fixture",
+                "source": source,
                 "papers": [asdict(paper) for paper in message.papers],
                 "error": message.error,
             }),
