@@ -118,3 +118,23 @@
 - D033. Keep JSON structured and extend the deterministic text renderer with
   assessment source, claim and evidence associations, reference access levels,
   missing objectives, source issues, limitations and actual budget counters.
+
+- D034 (Day 6): Add optional `app` packages FastAPI 0.165.1 (MIT),
+  Uvicorn 0.55.0 (BSD-3-Clause), Streamlit 1.68.0 (Apache-2.0), and
+  swagger-ui-py 25.7.1 (Apache-2.0). Serve Swagger UI assets from the
+  wheel on loopback with the external validator disabled. The pinned
+  application profile runs with Python 3.12.14, HTTPX 0.28.1, Pydantic
+  2.14.4, MCP 2.3.0, LangGraph 1.2.25 and ChromaDB 1.5.9. The package
+  lock preserves previous versions.
+- D035 (Day 6): Verify a single research ledger while its per-run
+  source manifest is still available. Keep graph downgrades visible
+  and reject inconsistent final ledger publication. The stable claim
+  identifier hashes the objective ID and exact claim text. Store a
+  snapshot and serialize it directly in API, Markdown and UI. Scope
+  integrity checks to provenance and label scripted semantic assessment.
+- D036 (Day 6): Bind both processes to loopback for the local fixture
+  demo. Admit one concurrent execution and retain the last 16 finished
+  results in process memory. Release the MCP child, native store and
+  temporary files before publication. The graph budget governs graph
+  execution. Admission remains held through resource cleanup. Streamlit
+  submits via a form and fetches both report downloads through HTTP.

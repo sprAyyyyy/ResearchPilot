@@ -14,13 +14,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [lightweight, rag-semantic-mcp-graph]
+        profile: [lightweight, rag-semantic-mcp-graph-app]
     env:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
       HF_HUB_DISABLE_TELEMETRY: "1"
       LANGSMITH_TRACING: "false"
       LANGCHAIN_TRACING_V2: "false"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -36,13 +37,13 @@ jobs:
           uv run --locked --offline ruff check .
           uv run --locked --offline pytest -q
       - name: Full locked CPU suite
-        if: matrix.profile == 'rag-semantic-mcp-graph'
+        if: matrix.profile == 'rag-semantic-mcp-graph-app'
         run: |
-          uv sync --locked --extra rag --extra semantic --extra mcp --extra graph
-          uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph ruff check .
-          uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph pytest -q --junitxml="$RUNNER_TEMP/rag-tests.xml"
+          uv sync --locked --extra rag --extra semantic --extra mcp --extra graph --extra app
+          uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app ruff check .
+          uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app pytest -q --junitxml="$RUNNER_TEMP/rag-tests.xml"
       - name: Require integration tests to run
-        if: matrix.profile == 'rag-semantic-mcp-graph'
+        if: matrix.profile == 'rag-semantic-mcp-graph-app'
         run: |
           python - <<'PYTHON'
           import os
@@ -64,6 +65,11 @@ jobs:
               "test_request_timeout_sends_cancel_and_reaps_child",
               "test_cancellation_reaps_child_and_propagates",
               "test_actual_sentence_transformers_encode_with_generated_local_weights",
+              "test_api_stdio_chroma_exports_and_retention",
+              "test_streamlit_localhost_http_integration",
+              "test_http_admission_and_disconnect_cleanup",
+              "test_admission_timeout_and_cancellation_cleanup",
+              "test_report_boundary_rejects_inconsistent_ledger",
           }
           missing = required - cases.keys()
           skipped = [case for case in cases.values() if case.find("skipped") is not None]

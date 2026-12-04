@@ -15,6 +15,7 @@ from .academic import normalize_doi
 from .agent import RunBudget
 from .config import Settings
 from .documents import ingest_abstract
+from .local_work import local_work
 from .providers import ModelProvider
 from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
 from .retrieval import ChromaEvidenceStore, Evidence, RetrievalResult, evidence_in_scope
@@ -292,13 +293,13 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     verified = ()
     try:
         if result.papers:
-            candidates, selected, evidence, observed, issues = await asyncio.to_thread(
+            candidates, selected, evidence, observed, issues = await local_work(
                 _stage_papers, state, deps.store, result.papers, search, context.budget,
             )
             updates = {"candidates": candidates, "selected": selected, "evidence": evidence, "source_issues": issues}
             result = replace(result, papers=observed)
         if result.retrieval is not None:
-            verified = await asyncio.to_thread(_current_evidence, state, deps.store, result.retrieval.evidence)
+            verified = await local_work(_current_evidence, state, deps.store, result.retrieval.evidence)
             if len(verified) != len(result.retrieval.evidence):
                 result = ToolResult(call.call_id, error="tool_failure")
                 verified = ()
@@ -381,7 +382,7 @@ async def verifier(state: ResearchState, runtime: Runtime[_Context]):
     assessor = context.dependencies.assessor
     budget = context.budget
     try:
-        ledger = await asyncio.to_thread(_current_evidence, state, context.dependencies.store, state["evidence"])
+        ledger = await local_work(_current_evidence, state, context.dependencies.store, state["evidence"])
         if assessor.uses_model and not budget.take_model():
             return _stop(state, context, "verifier", "model_limit", started)
         claims = await assessor.assess(state["plan"], state["answer"], ledger)
@@ -447,7 +448,7 @@ async def report_composer(state: ResearchState, runtime: Runtime[_Context]):
     context = runtime.context
     started = monotonic()
     try:
-        ledger = await asyncio.to_thread(_current_evidence, state, context.dependencies.store, state["evidence"])
+        ledger = await local_work(_current_evidence, state, context.dependencies.store, state["evidence"])
     except Exception:
         ledger = ()
         reason = "provider_error"

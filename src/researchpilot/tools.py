@@ -1,6 +1,5 @@
 """Allowlisted academic tools and the synthetic fixture search."""
 
-import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
@@ -9,6 +8,7 @@ from typing import Literal
 
 from .academic import AcademicProvider, openalex_id
 from .documents import ingest_abstract, validate_paper_id
+from .local_work import local_work
 from .retrieval import (
     MAX_K, MAX_PAPER_IDS, MAX_QUERY_LENGTH, EvidenceBackend, RetrievalResult, evidence_in_scope, validate_retrieval,
 )
@@ -252,7 +252,7 @@ class ToolRegistry:
                 bounds = {}
                 if request.year_from is not None or request.year_to is not None:
                     bounds = {"year_from": request.year_from, "year_to": request.year_to}
-                result = await asyncio.to_thread(
+                result = await local_work(
                     evidence.retrieve_evidence, args.query, args.paper_ids, args.k, **bounds,
                 )
                 if (

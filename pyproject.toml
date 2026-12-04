@@ -28,6 +28,7 @@ rag = ["chromadb==1.5.9"]
 graph = ["langgraph==1.2.25"]
 mcp = ["mcp==2.3.0"]
 semantic = ["sentence-transformers==5.2.3", "transformers==4.57.6", "torch==2.10.0"]
+app = ["fastapi==0.165.1", "uvicorn==0.55.0", "streamlit==1.68.0", "swagger-ui-py==25.7.1"]
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]

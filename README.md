@@ -28,4 +28,49 @@ uv run --locked --offline pytest -q
 The initial sync may fetch packages from PyPI. The checks run after that sync and require no API keys or provider calls. [`.env.example`](.env.example) lists the supported environment variables. `researchpilot.config.load_settings()` reads exported variables when called. Configure them through your shell or environment settings.
 
 ## Status
-Phase 0 includes an installable package, settings loader, and offline checks. Application development starts on Day 1 after owner approval. See [the handoff](docs/HANDOFF.md) for verification results and remaining decisions.
+The repository includes the bounded research workflow and Day 6 local application. See [the handoff](docs/HANDOFF.md) for verification results and remaining decisions.
+
+## Local ResearchPilot demo
+
+The Day 6 app demonstrates verified claim-to-evidence reports over original
+synthetic fixtures. The submitted question labels a fixed sparse/dense ranking
+workflow. Choose `normal` for a complete demo, `research` for a bounded follow-up
+search, or `partial` for a missing dense objective. The app uses scripted
+judgments and requires no academic credentials, hosted models, or pretrained
+weights.
+
+From the repository root, install the Python 3.12 application profile once.
+
+```sh
+uv sync --locked --extra rag --extra semantic --extra mcp --extra graph --extra app
+```
+
+Run the backend and frontend in separate terminals.
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  uvicorn researchpilot.application.api:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  streamlit run src/researchpilot/application/ui.py --server.address 127.0.0.1 --server.port 8501
+```
+
+Open `http://127.0.0.1:8501` or Swagger at `http://127.0.0.1:8000/docs`.
+If the backend port is already in use, select another loopback port and set
+`RESEARCHPILOT_API_PORT` to match when starting Streamlit. Usage statistics
+are disabled by the repository's Streamlit configuration.
+
+```sh
+curl --fail http://127.0.0.1:8000/health
+curl --fail http://127.0.0.1:8000/research -H 'Content-Type: application/json' \
+  --data '{"question":"What ranks do the fictional sparse and dense setups report?","max_papers":2,"mode":"normal"}'
+```
+
+Use the returned `run_id` with `GET /runs/{run_id}`, or download from
+`GET /runs/{run_id}/report?format=markdown` or `?format=json`. The default
+admission limit is one active run. The API retains the most recent 16 results
+until restart. Reports describe the verified local snapshot at run time.
+This localhost demo does not provide production authentication or user
+isolation. See [the Day 6 walkthrough](docs/learning/day-06.md).

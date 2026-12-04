@@ -123,6 +123,18 @@ class ChromaEvidenceStore:
                 anonymized_telemetry=False, chroma_otel_collection_endpoint="", chroma_otel_granularity="none",
             ),
         )
+        self._client = client
+        try:
+            self._initialize(client, path, descriptor)
+        except BaseException:
+            client.close()
+            raise
+
+    def close(self) -> None:
+        """Release the Chroma system before removing an owned index directory."""
+        self._client.close()
+
+    def _initialize(self, client, path: Path, descriptor: str) -> None:
         self._collection = client.get_or_create_collection(
             self.collection_name, configuration={"hnsw": {"space": "cosine"}},
             embedding_function=None, metadata={"identity": descriptor},

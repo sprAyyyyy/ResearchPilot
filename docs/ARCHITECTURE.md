@@ -34,8 +34,13 @@ Plan and verification are explicit graph nodes; investigator is a bounded tool-c
 ## Retrieval and verification
 Abstracts or explicitly licensed text → normalized content and stable hash → paragraph/chunk with offsets → embeddings → Chroma top-k → evidence selection. Week 2 BM25 + dense RRF, optionally cross-encoder rerank. Compare on identical corpus and query budget. Canonicalize DOI, preserve provider IDs; handle missing DOI and uncertain duplicates. Quote-span identity and identifier membership are deterministic; semantic support uses a separate LLM judgment or human review and is not proof. Revalidate after report rendering. On failures drop unsupported claims or label them; never fabricate.
 
-## Interface (planned)
-`GET /health`; `POST /research` synchronous bounded run for MVP; `GET /runs/{id}` stored result; `GET /runs/{id}/report` Markdown; optional `POST /runs/{id}/resume` and event streaming in week 2. Validate requests; structured errors; local demo only. UI sends question and filters, displays progress/result and tool trace, citations, export; avoid claiming streaming until implemented.
+## Interface
+
+Day 6 implements `GET /health`, synchronous `POST /research`,
+`GET /runs/{run_id}` and `GET /runs/{run_id}/report` for Markdown and JSON.
+The browser uses Streamlit over local HTTP. See the executed interface and
+resource lifecycle in [Day 6 local product interface](#day-6-local-product-interface).
+Resume and event streaming remain future work.
 
 ## Dependencies and data
 Python 3.11/3.12 + uv lock, LangChain + LangGraph, provider SDK, MCP SDK, httpx, Pydantic, Chroma, sentence-transformers, SQLite, FastAPI, Streamlit, pytest, Ruff. Pin tested compatible versions (MCP v2 current stable in official docs as of 2026-12-03; v1 maintenance line available; verify adapter). Default one model provider and one embedding model; optional Ollama. API keys in environment; no cloud logging by default. Cache keys include query, filters, provider version and timestamp; no restricted text in public repo.
@@ -254,3 +259,58 @@ The text report labels the assessment source and indexes evidence by its
 verified ID and source access level. It renders citations only for IDs
 present in the report ledger, and references only for matching ledger
 entries. Scripted assessments carry an explicit scientific-support warning.
+
+## Day 6 local product interface
+
+```mermaid
+flowchart LR
+    B[Browser] --> S[Streamlit session]
+    S -->|Loopback HTTP| A[FastAPI factory]
+    A --> Q[Strict JSON and bounded admission]
+    Q --> W[ResearchService]
+    W -->|One dependency bundle and budget| G[Day 5 LangGraph]
+    G -->|Read-only stdio| M[Fixture MCP child]
+    G -->|Local index and source manifest| C[Per-run Chroma and SQLite]
+    G --> V[Report boundary verifier]
+    C --> V
+    V -->|Accepted snapshot after cleanup| R[Bounded in-memory repository]
+    R --> A
+    A -->|Same ledger and exports| S
+```
+
+The app exposes a fixed fixture workflow. The question is a report label and
+the year and paper filters constrain the fixture search. There is no live
+academic or hosted model execution path in the application. The API validates
+UTF-8 and caps the streamed JSON body at 16 KiB, then applies strict Pydantic
+and domain validation. The API rejects a second run while one holds the
+default admission slot. A client disconnect cancels the active run.
+
+The service opens a per-run temporary Chroma store and actual synthetic MCP
+stdio session and invokes the Day 5 graph with one budget. Its deadline starts
+inside the graph. MCP discovery and cleanup, index setup, final verification
+and native cleanup contribute to a separate service elapsed time. A running
+native call must return before its resources can be closed. Local index work
+in the app uses a per-run worker whose lifetime ends before Chroma closes.
+The temp directory is removed before publishing the result and relinquishing
+admission. The structured graph and protocol event records contain fixed
+statuses and identifiers, excluding raw tool payloads and provider errors.
+
+The acceptance verifier rejects inconsistent objective and claim IDs, citation
+membership, duplicate IDs, reference provenance, quarantined evidence and
+inconsistent completion. It checks each span against the active local manifest
+with the request filters. The graph retains insufficient/conflicting findings
+and only downgrades supported claims when their evidence associations fail.
+At the additional application boundary, integrity failures reject the whole
+report through a sanitized error. Claim IDs derive from the objective ID and
+claim text and are scoped to the report. They are stable across repeat fixture
+runs for the same finding.
+
+The repository retains the last 16 completed submissions per process in
+insertion order, including valid partial and failed reports. All are lost on
+restart. The Streamlit session retains the current result and both downloads.
+JSON and Markdown serialize the accepted report. Markdown puts every dynamic
+value into literal blocks. The Streamlit client uses plain text or code for
+untrusted values. Local report objects represent as-of-run source snapshots.
+A supported scripted judgment illustrates workflow behavior and carries no
+scientific entailment guarantee. The loopback app is a single-user developer
+demo and provides no production multiuser security boundary.
