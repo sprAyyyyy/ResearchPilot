@@ -167,3 +167,11 @@ the source store.
    authorization and data isolation, durable storage, privacy controls and
    lifecycle management across workers. The loopback MVP provides a local
    one-user workflow with bounded in-memory retention and no remote refresh.
+
+## Captured example
+
+[The actual browser captures and sample exports](../demo/day-06/) show the
+fixture report in Streamlit and both download formats. Change one title in a
+copy of the sample report and trace how `verify_report` compares its reference
+with the stored source title. Changing title metadata leaves content hashes
+and evidence IDs untouched.

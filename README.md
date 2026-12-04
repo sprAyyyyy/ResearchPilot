@@ -74,3 +74,5 @@ admission limit is one active run. The API retains the most recent 16 results
 until restart. Reports describe the verified local snapshot at run time.
 This localhost demo does not provide production authentication or user
 isolation. See [the Day 6 walkthrough](docs/learning/day-06.md).
+
+[Actual offline demonstration screenshots and reports](docs/demo/day-06/)

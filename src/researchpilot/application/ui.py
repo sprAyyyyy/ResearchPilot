@@ -52,8 +52,12 @@ def request_run(payload: dict) -> tuple[dict, bytes, bytes]:
         if report.status not in ("complete", "partial", "failed"):
             raise ValueError("Invalid report status")
         markdown = client.get(f"/runs/{run_id}/report", params={"format": "markdown"})
-        exported = client.get(f"/runs/{run_id}/report", params={"format": "json"})
+        if markdown.status_code == 404:
+            raise ClientError("This run is no longer stored. Submit the fixture again to download its report.")
         markdown.raise_for_status()
+        exported = client.get(f"/runs/{run_id}/report", params={"format": "json"})
+        if exported.status_code == 404:
+            raise ClientError("This run is no longer stored. Submit the fixture again to download its report.")
         exported.raise_for_status()
         if not markdown.text.startswith("# ResearchPilot report\n") or exported.json() != result["report"]:
             raise ValueError("Inconsistent exports")

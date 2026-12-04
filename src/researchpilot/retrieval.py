@@ -293,6 +293,11 @@ class ChromaEvidenceStore:
                 results.append(_evidence(source, chunk, rank, score))
             return RetrievalResult(self.corpus, tuple(results))
 
+    def validate_source_title(self, paper_id: str, title: str | None) -> bool:
+        with self._transaction() as db:
+            stored = self._load(db, paper_id)
+            return stored is not None and stored[0].title == title
+
     def validate_evidence(self, evidence: Evidence) -> bool:
         with self._transaction() as db:
             stored = self._load(db, evidence.paper_id)

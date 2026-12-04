@@ -45,6 +45,9 @@ def verify_report(report: ResearchReport, request: ResearchRequest, store: Chrom
     references = {item.paper_id: item for item in report.references}
     if references.keys() != {item.paper_id for item in report.evidence}:
         raise InvalidReport("reference_membership")
+    for ref in references.values():
+        if store is None or not store.validate_source_title(ref.paper_id, ref.title):
+            raise InvalidReport("invalid_reference_title")
     for item in report.evidence:
         ref = references[item.paper_id]
         if (

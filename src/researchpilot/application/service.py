@@ -21,6 +21,7 @@ from ..schemas import ResearchRequest
 from .fixture import ASSESSMENT_NOTICE, DEMO_NOTICE, SNAPSHOT_NOTICE, Mode
 from .ledger import verify_report
 
+
 class CapacityReached(Exception):
     """The local application has no free research slot."""
 

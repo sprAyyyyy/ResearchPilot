@@ -805,3 +805,27 @@ single user and has no production security or durable data layer.
 Proposed pull request title **Day 6 — Verified research reports and local FastAPI/Streamlit application**.
 Reproduce the UI and trace an evidence span through the exported report before
 reviewing the next milestone. [Lesson and exercise](learning/day-06.md)
+
+### Owner-approved pre-submission review
+
+The review started from local commit
+`c9fcf1db5470b09163d01cd02f4c2b121e742917`. The report boundary now checks the
+reference title against the active source manifest, in addition to matching
+the evidence ID, year, DOI, URL, and access level. A regression case rejects a
+fabricated title. A 404 during UI download now explains that the run is no
+longer stored. The UI tests cover this path and preserve the real localhost
+integration. Normal completion, validation rejection, timeout, cancellation,
+and disconnect retain the worker-join, MCP teardown, and store cleanup order.
+A native call already in progress can delay the service response and cleanup
+past the graph deadline.
+
+The reviewed revision keeps all 260 full-profile tests. Both locked installs,
+both Ruff checks, both pytest profiles, targeted Day 6 pytest, the XML gate,
+and all seven offline demos exited 0. Lightweight pytest reported 126 passed
+and 37 dependency skips. The full profile reported 260 passed with zero
+skips, including 35 Day 6 cases.
+
+The Chromium replay used loopback ports 18001 and 8502. It rendered Swagger
+OpenAPI 3.1, displayed both report states and validation feedback, and
+downloaded and compared the sample exports. Browser HTTP requests stayed
+on loopback. [Actual demonstration captures and exports](demo/day-06/)

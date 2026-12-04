@@ -20,3 +20,7 @@ Phase 0: design pack prepared; owner authorized public repository and initial do
 See [Handoff](docs/HANDOFF.md) for exact reproduction commands and remaining decisions.
 
 Record date, commit SHA, task status, exact commands, pass/fail evidence, known blockers and next day for each update.
+
+Day 6 pre-submission review rechecked the locked profiles, added source-title
+validation and expired-run download feedback, and preserved
+[the Chromium demonstration and sample exports](docs/demo/day-06/).

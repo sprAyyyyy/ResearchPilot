@@ -39,6 +39,7 @@ class SourceDocument:
     text: str
     year: int | None
     is_retracted: bool | None
+    title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,7 @@ def ingest_abstract(paper: Paper, corpus: Corpus) -> SourceDocument | None:
         stable_id("doc", paper.paper_id, "abstract", digest),
         paper.paper_id, paper.doi, paper.provider, paper.source_url, "abstract",
         access, paper.fetched_at, digest, paper.license, corpus, paper.abstract, paper.year, paper.is_retracted,
+        paper.title,
     )
 
 

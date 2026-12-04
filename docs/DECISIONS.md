@@ -138,3 +138,8 @@
   temporary files before publication. The graph budget governs graph
   execution. Admission remains held through resource cleanup. Streamlit
   submits via a form and fetches both report downloads through HTTP.
+
+- D037 (Day 6 review): Bind reference titles to the same source snapshot as
+  quoted evidence. Keep titles out of content hashes and identity keys.
+  Preserve a small verified browser capture set and the matching synthetic
+  downloads under `docs/demo/day-06/`.

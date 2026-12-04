@@ -219,6 +219,7 @@ def test_report_boundary_rejects_inconsistent_ledger(children):
             claim_variant(evidence_ids=claim.evidence_ids * 2),
             replace(report, references=()),
             replace(report, references=(replace(report.references[0], doi="10.1234/fake"), *report.references[1:])),
+            replace(report, references=(replace(report.references[0], title="Fabricated reference"), *report.references[1:])),
             replace(report, source_issues=(SourceIssue(evidence.paper_id, "retracted"),)),
             replace(report, evidence=(replace(evidence, start=evidence.start + 1), *other_evidence)),
             replace(report, evidence=(evidence, *report.evidence)),
@@ -330,7 +331,7 @@ def localhost_api(monkeypatch):
             yield f"http://127.0.0.1:{port}"
 
 
-def test_streamlit_localhost_http_integration(localhost_api):
+def test_streamlit_localhost_http_integration(localhost_api, monkeypatch):
     assert httpx.get(f"{localhost_api}/health", trust_env=False).status_code == 200
     app = AppTest.from_file(Path(ui.__file__), default_timeout=20).run()
     assert not app.exception
@@ -355,6 +356,22 @@ def test_streamlit_localhost_http_integration(localhost_api):
     app.text_area[0].set_value("")
     app.button[0].click().run()
     assert app.error[0].value == "Check the question, publication years and source limit."
+
+    actual_client = httpx.Client
+
+    def expire_download(request):
+        if request.url.path.endswith("/report"):
+            return httpx.Response(404, json={"error": {"code": "unknown_run"}})
+        with actual_client(trust_env=False) as client:
+            return client.send(request)
+
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: actual_client(
+        transport=httpx.MockTransport(expire_download), **kwargs,
+    ))
+    app.text_area[0].set_value(EXAMPLE_QUESTION)
+    app.button[0].click().run()
+    assert app.error[0].value == "This run is no longer stored. Submit the fixture again to download its report."
+    assert not app.get("download_button")
 
 
 @pytest.mark.parametrize(("response", "notice"), [

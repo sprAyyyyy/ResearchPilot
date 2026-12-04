@@ -314,3 +314,8 @@ untrusted values. Local report objects represent as-of-run source snapshots.
 A supported scripted judgment illustrates workflow behavior and carries no
 scientific entailment guarantee. The loopback app is a single-user developer
 demo and provides no production multiuser security boundary.
+
+The acceptance boundary also checks each reference title against the active
+source manifest. The abstract snapshot keeps the title as optional metadata,
+with a null default for historical manifests. Title metadata does not change
+document, chunk, evidence, or claim IDs.
