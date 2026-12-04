@@ -113,6 +113,7 @@ async def main(mode: Mode) -> None:
             client, api_key=key, cache=cache, retries=0, timeout_seconds=3, deadline_seconds=7,
             refresh_singletons=True,
         )
+        await provider.preflight_free_run(max_searches=12)
         await serve(provider, mode)
 
 

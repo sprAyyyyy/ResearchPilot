@@ -869,10 +869,8 @@ Use the same profile flags above for regressions and the seven demos. Run
 `python eval/run_dev.py --run-id <unique-id>` in the full locked environment
 from a clean checkout. See [the evaluation report](../eval/REPORT.md) for
 results and [the release gates](RELEASE_GATE.md) for the unexecuted Day 7B plan.
-The operator must inject one `AcademicAccess` object into one service process
-after owner approval. Restarting the process resets its authorization counter,
-so the operator must reconcile remaining run and monetary limits before
-creating a new grant.
+The operator uses the same durable authorization journal across invocations.
+See [the operator procedure](RELEASE_GATE.md#operator-workflow-after-approval).
 
 ### Local verification, 2026-12-04 Pacific time
 

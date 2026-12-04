@@ -87,7 +87,7 @@ abstract spans against a per-run Chroma index. MiniLM uses the local
 `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`.
 
 `create_app()` starts in offline synthetic mode. Keys alone do not enable
-academic execution. The operator supplies a single-process `AcademicAccess`
+academic execution. The operator supplies a journal-backed `AcademicAccess`
 instance with an approved model, exact public questions, pricing and quotas,
 then injects it into `ResearchService` and passes the service to `create_app`.
 The UI can submit the academic mode only through the same backend gate.

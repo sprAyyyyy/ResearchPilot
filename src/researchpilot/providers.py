@@ -133,9 +133,10 @@ class OpenAIProvider:
         first_tool_choice: str | None = None,
         tool_choice: str = "auto",
         max_output_tokens: int = 256, max_input_bytes: int = 100_000,
-        timeout_seconds: float = 20,
+        timeout_seconds: float = 20, service_tier: str | None = None,
         before_request: Callable[[], None] | None = None,
         observe_usage: Callable[[object], None] | None = None,
+        on_configuration_error: Callable[[], None] | None = None,
     ) -> None:
         if (
             not 1 <= max_output_tokens <= 16_384 or not 1 <= max_input_bytes <= 262_144
@@ -147,8 +148,10 @@ class OpenAIProvider:
         self._max_output_tokens = max_output_tokens
         self._max_input_bytes = max_input_bytes
         self._timeout = timeout_seconds
+        self._service_tier = service_tier
         self._before_request = before_request
         self._observe_usage = observe_usage
+        self._on_configuration_error = on_configuration_error
         self._client = client
         self._model = model
         self._api_key = api_key
@@ -212,6 +215,8 @@ class OpenAIProvider:
         return reply.answer
 
     async def _request(self, payload: dict) -> bytes:
+        if self._service_tier is not None:
+            payload["service_tier"] = self._service_tier
         try:
             body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
         except (ValueError, TypeError, RecursionError):
@@ -242,9 +247,12 @@ class OpenAIProvider:
             except (ValueError, RecursionError):
                 value = None
             self._observe_usage(value.get("usage") if isinstance(value, dict) else None)
+            reported_tier = value.get("service_tier") if isinstance(value, dict) else None
             identity = value.get("model") if isinstance(value, dict) else None
             if isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", identity):
                 self.reported_model = identity
-                if identity != self.model:
-                    raise ProviderError("Model identity did not match the approved snapshot")
+            if self._service_tier is not None and (reported_tier != self._service_tier or identity != self.model):
+                if self._on_configuration_error is not None:
+                    self._on_configuration_error()
+                raise ProviderError("Model identity or service tier did not match the approval")
         return bytes(response_body)

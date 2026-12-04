@@ -672,7 +672,7 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
     today = date.today()
     price = Price(model, Decimal("1"), Decimal("2"), today)
     grant = LiveApproval("openai", model, frozenset({question}), 1, 5, 20_000, 23_000, 800,
-                         Decimal("1"), price, today, 48)
+                         Decimal("1"), price, today, 49, today)
     settings = load_settings({
         "LLM_PROVIDER": "openai", "LLM_MODEL": model, "OPENAI_API_KEY": "model-placeholder",
         "OPENALEX_API_KEY": "mock-key", "MAX_RESEARCH_RETRIES": "0",
@@ -682,7 +682,7 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
     def respond(request):
         assert str(request.url) == "https://api.openai.com/v1/chat/completions"
         body = json.loads(request.content)
-        assert body["model"] == model
+        assert body["model"] == model and body["service_tier"] == "default"
         stage = len(turns)
         turns.append(stage)
         call = None
@@ -718,7 +718,7 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
                 "function": {"name": call[0], "arguments": json.dumps(call[1])},
             }]
         return httpx.Response(200, json={
-            "model": model, "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
+            "model": model, "service_tier": "default", "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
             "choices": [{"finish_reason": "tool_calls" if call else "stop", "message": message}],
         })
 
@@ -727,8 +727,10 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
         assert disabled.status_code == 422
         assert disabled.headers["X-ResearchPilot-Reason"] == "academic_disabled"
 
+    journal = tmp_path / "grant.sqlite3"
+    AcademicAccess.initialize_journal(journal)
     service = ResearchService(
-        academic=AcademicAccess(grant, settings, tmp_path), embedding_factory=lambda _: FakeEmbedding(),
+        academic=AcademicAccess(grant, settings, tmp_path, journal=journal), embedding_factory=lambda _: FakeEmbedding(),
         model_transport=httpx.MockTransport(respond),
     )
     with TestClient(create_app(service)) as client:

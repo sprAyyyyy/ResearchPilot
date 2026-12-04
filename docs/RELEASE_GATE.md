@@ -32,14 +32,14 @@ and [endpoint reference](https://developers.openai.com/api/reference/resources/c
 | Per-attempt input and output | 60,000 serialized UTF-8 bytes including messages and schemas, 65,536 estimated input tokens including framing allowance, at most 2,048 completion tokens |
 | Model estimate and approval | $0.933888 at 16 attempts, standard rates, no caching discount. Propose USD $0.94 authorization. This is an application estimate; reconcile it with provider billing. |
 | Other limits | 12 tool attempts, two additional search rounds, 180 s graph deadline, 20 s model request timeout, and no automatic model or OpenAlex retries |
-| OpenAlex | One quota check and at most three search pages per search dispatch. Allow at most 48 API requests per run, 96 total and $0.072 in free daily quota for up to 72 search pages. Lookups and quota checks are free under the verified policy. |
+| OpenAlex | One quota check and at most three search pages per search dispatch. Allow at most 49 API requests per run, 98 total and $0.072 in free daily quota for up to 72 search pages. Lookups and quota checks are free under the verified policy. |
 | Credentials and settings | `OPENAI_API_KEY`, `OPENALEX_API_KEY`, `LLM_PROVIDER=openai`, `LLM_MODEL=gpt-5.4-mini-2026-03-17`; operator-provided immutable question set, dated price, run/attempt limits and cache directory |
 | Network | Runtime egress only to `api.openai.com` and `api.openalex.org`. The current environment lacks the OpenAI API domain and its key binding. |
 | Local cache | `sentence-transformers/all-MiniLM-L6-v2` at `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`. Provide through an approved cache before running. The snapshot was not found in the workspace or checked default cache locations. |
 
 OpenAlex policy was checked on 2026-12-04 Pacific time. Require an active free
 key with $1 daily budget, zero prepaid balance and at least $0.072 quota
-remaining before the pair. Keep the runs serial and respect the reported
+remaining before the pair. The MCP child checks room for all 36 potential search pages before each run. Keep the runs serial and respect the reported
 per-second quota and pacing. The first account dollar may be paced at $0.10 per
 five minutes. Search costs $0.001 per page.
 [Authentication](https://help.openalex.org/api/authentication/),
@@ -68,3 +68,58 @@ five minutes. Search costs $0.001 per page.
    billing. Run the second question only if the first clears review.
 5. Review findings with the owner before any change to the release gate.
    These exploratory questions overlap development and provide no held-out score.
+
+### Operator workflow after approval
+
+The estimate assumes the default processing tier, standard global endpoint,
+uncached input pricing and the approved project. The API reference says
+`service_tier=default` requests standard processing and that the reported
+tier can differ. The adapter checks the returned tier and model snapshot.
+`max_completion_tokens` includes reasoning tokens. The hard 60,000-byte
+limit covers the serialized messages, tool definitions and output schemas.
+It does not establish a bound on provider-added framing or tokenization.
+Treat 65,536 input tokens as an unverified proposal until an authoritative
+provider-specific bound covers the exact request format. Account-specific
+rates and the input bound remain unresolved at review time. The workflow
+requires the operator's verification dates before connecting. If verification
+is unavailable or the rates differ, stop and seek a revised authorization.
+The application estimate is not a provider-side billing guarantee.
+
+After owner authorization, inject `OPENAI_API_KEY` and `OPENALEX_API_KEY`
+through a trusted operator environment. Configure `LLM_PROVIDER=openai`,
+`LLM_MODEL=gpt-5.4-mini-2026-03-17`, `MAX_MODEL_CALLS=8`, `MAX_TOOL_CALLS=12`,
+`MAX_RESEARCH_RETRIES=2` and `RUN_TIMEOUT_SECONDS=180`. Set
+`RESEARCHPILOT_MINILM_CACHE` to the HF cache root containing the approved
+snapshot, and `RESEARCHPILOT_LIVE_JOURNAL` to one absolute SQLite path in a
+private durable directory outside the checkout. Use the same journal
+for both runs. Set `RESEARCHPILOT_PRICE_VERIFIED_ON`,
+`RESEARCHPILOT_QUOTA_VERIFIED_ON` and
+`RESEARCHPILOT_INPUT_BOUND_VERIFIED_ON` to the actual ISO dates of the
+operator checks. Preserve those dates and the grant terms between runs.
+Set `RESEARCHPILOT_LIVE_APPROVED=true` only after authorization.
+
+From the repository root, after installing the locked full profile:
+
+```sh
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  python -m researchpilot.application.live --initialize-journal
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  python -m researchpilot.application.live --run 1 --output /private/operator-results/run-1
+```
+
+After reviewing run one and obtaining separate owner approval:
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  python -m researchpilot.application.live --run 2 --second-run-approved --output /private/operator-results/run-2
+```
+
+Replace the output paths with new directories under an existing private
+parent. The one-shot operator command starts no web listener. The environment
+needs only `api.openai.com` and `api.openalex.org` for execution. The academic
+child verifies the free quota and zero-cost singleton lookups before any
+model use. It checks each uncached search again before sending search pages.
+A process interruption may leave the paid-run slot reserved and active.
+Stop and reconcile the journal and provider records before further work.

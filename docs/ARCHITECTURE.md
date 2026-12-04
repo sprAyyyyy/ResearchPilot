@@ -338,3 +338,9 @@ down the child and drains local work before accepting the resulting ledger.
 Its academic export carries the mode, reported model identity when available,
 embedding version, token coverage, estimate basis and both elapsed times.
 Frozen replay evaluation is an external consumer of the application boundary.
+
+Each explicitly initialized authorization journal serializes grant admissions
+with a SQLite write transaction. The stored fingerprint binds immutable
+terms across invocations. A cumulative reservation survives interruptions;
+a second run requires a separate operator approval. The journal stores no
+credentials. The one-shot operator command uses the same service as the API.

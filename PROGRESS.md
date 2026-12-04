@@ -28,3 +28,7 @@ validation and expired-run download feedback, and preserved
 Day 6 independent review follow-up made native worker draining nonblocking
 through repeated cancellation and added final run metrics validation. The
 full CI gate now requires the localhost disconnect and health regression.
+
+Day 7A owner review added a durable authorization journal, a separate second-run
+approval, an explicit standard processing tier, free-quota preflight and a
+one-shot live procedure. Live execution and scientific release gates remain blocked.

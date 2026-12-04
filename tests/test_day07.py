@@ -14,7 +14,7 @@ from researchpilot.schemas import ResearchRequest
 
 def chat_response(content=None, *, calls=None, reason="stop", refusal=None, usage=None, model="mock-snapshot"):
     return httpx.Response(200, json={
-        "model": model, "usage": usage,
+        "model": model, "service_tier": "default", "usage": usage,
         "choices": [{"finish_reason": reason, "message": {
             "role": "assistant", "content": content, "tool_calls": calls, "refusal": refusal,
         }}],
@@ -90,7 +90,7 @@ def test_model_context_rejection_has_no_provider_attempt():
 @pytest.mark.skipif(
     find_spec("fastapi") is None, reason="requires full application dependencies",
 )
-@pytest.mark.parametrize("failure", ["price", "budget", "key", "cache"])
+@pytest.mark.parametrize("failure", ["price", "budget", "key", "cache", "bound"])
 def test_academic_prerequisites_prevent_external_requests(failure, monkeypatch, tmp_path):
     from dataclasses import replace
     from datetime import date
@@ -109,7 +109,7 @@ def test_academic_prerequisites_prevent_external_requests(failure, monkeypatch, 
     approval = LiveApproval(
         "openai", model, frozenset({"Topic"}), 1, 5, 5000, 8000, 1000,
         Decimal("0") if failure == "budget" else Decimal("1"),
-        None if failure == "price" else quote, today, 48,
+        None if failure == "price" else quote, today, 49, None if failure == "bound" else today,
     )
     settings = load_settings({
         "LLM_PROVIDER": "openai", "LLM_MODEL": model, "OPENAI_API_KEY": "model-key", "OPENALEX_API_KEY": "paper-key",
@@ -124,14 +124,17 @@ def test_academic_prerequisites_prevent_external_requests(failure, monkeypatch, 
         def connect(self):
             pytest.fail("Paper connection attempted")
 
+    journal = tmp_path / "grant.sqlite3"
+    AcademicAccess.initialize_journal(journal)
     with TestClient(create_app(ResearchService(
-        academic=AcademicAccess(approval, settings, tmp_path), academic_provider_factory=NoPaperRequests,
+        academic=AcademicAccess(approval, settings, tmp_path, journal=journal), academic_provider_factory=NoPaperRequests,
         model_transport=httpx.MockTransport(lambda _: pytest.fail("Model network attempted")),
     ))) as client:
         response = client.post("/research", json={"question": "Topic", "mode": "academic"})
     assert response.status_code == 403
     assert response.json()["error"]["code"] == {
         "price": "academic_price_unknown", "budget": "academic_budget_insufficient",
+        "bound": "academic_input_bound_unverified",
         "key": "academic_credentials_required", "cache": "academic_model_cache_unavailable",
     }[failure]
 
@@ -148,7 +151,7 @@ def test_unknown_usage_is_reserved_and_bound_overrun_blocks_requests():
     today = date.today()
     price = Price("mock", Decimal(1), Decimal(2), today)
     grant = LiveApproval("openai", "mock", frozenset({"Topic"}), 1, 5, 500, 3000, 1000, Decimal(1),
-                         price, today, 48)
+                         price, today, 49)
     meter = ModelMeter(grant, price)
     meter.before_request()
     meter.observe_usage({"prompt_tokens": True, "completion_tokens": 0, "total_tokens": 1})
@@ -245,3 +248,86 @@ def test_model_timeout_accounts_for_attempt_without_reported_tokens():
     asyncio.run(run())
     assert attempts == [1]
     assert observed == []
+
+
+@pytest.mark.skipif(find_spec("fastapi") is None, reason="requires full application dependencies")
+def test_persisted_grant_serializes_workers_and_requires_second_approval(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from datetime import date
+    from decimal import Decimal
+
+    from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, AcademicUnavailable, LiveApproval, Price
+    from researchpilot.config import load_settings
+
+    today = date.today()
+    price = Price(APPROVED_MODEL, Decimal("0.75"), Decimal("4.50"), today)
+    grant = LiveApproval(
+        "openai", APPROVED_MODEL, frozenset({"Public question"}), 2, 8, 60_000, 65_536, 2048,
+        Decimal("0.94"), price, today, 49, today,
+    )
+    settings = load_settings({
+        "LLM_PROVIDER": "openai", "LLM_MODEL": APPROVED_MODEL,
+        "OPENAI_API_KEY": "model-placeholder", "OPENALEX_API_KEY": "paper-placeholder",
+    })
+    journal = tmp_path / "authorization.sqlite3"
+
+    def access(**kwargs):
+        return AcademicAccess(grant, settings, tmp_path, journal=journal, **kwargs)
+
+    with pytest.raises(AcademicUnavailable, match="journal_unavailable"):
+        access().reserve("Public question")
+    AcademicAccess.initialize_journal(journal)
+    with pytest.raises(FileExistsError):
+        AcademicAccess.initialize_journal(journal)
+
+    def try_reserve(_):
+        try:
+            return access().reserve("Public question")
+        except AcademicUnavailable as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = sorted(pool.map(try_reserve, range(2)), key=lambda item: isinstance(item, str))
+    assert second == "academic_approval_suspended"
+    first.before_request()
+    assert first.summary()["estimated_usd"] == "0.058368"
+    access().finish()
+    with pytest.raises(AcademicUnavailable, match="second_run_approval_required"):
+        access().reserve("Public question")
+    with pytest.raises(AcademicUnavailable, match="authorization_changed"):
+        AcademicAccess(replace(grant, budget_usd=Decimal("1")), settings, tmp_path, journal=journal).reserve(
+            "Public question",
+        )
+    authorized = access(second_run_approved=True, expected_run=2)
+    meter = authorized.reserve("Public question")
+    meter.before_request()
+    with pytest.raises(ProviderError, match="exceeded"):
+        meter.observe_usage({"prompt_tokens": 65_537, "completion_tokens": 0, "total_tokens": 65_537})
+    authorized.finish()
+    with pytest.raises(AcademicUnavailable, match="approval_suspended"):
+        access(second_run_approved=True).reserve("Public question")
+
+
+@pytest.mark.parametrize(("remaining", "singleton", "expected"), [
+    (0.036, 0, None), (0.035, 0, "daily_quota_exhausted"), (1, 0.001, "free_quota_unverified"),
+])
+def test_openalex_run_preflight_checks_all_pages_and_singleton_price(remaining, singleton, expected):
+    from researchpilot.openalex import OpenAlexError, OpenAlexProvider
+
+    def respond(request):
+        assert request.url.path == "/rate-limit"
+        return httpx.Response(200, json={"rate_limit": {
+            "daily_budget_usd": 1, "prepaid_balance_usd": 0, "daily_remaining_usd": remaining,
+            "endpoint_costs_usd": {"search": 0.001, "singleton": singleton},
+        }})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            provider = OpenAlexProvider(client, api_key="mock", retries=0)
+            if expected is None:
+                await provider.preflight_free_run(12)
+            else:
+                with pytest.raises(OpenAlexError, match=expected):
+                    await provider.preflight_free_run(12)
+    asyncio.run(run())

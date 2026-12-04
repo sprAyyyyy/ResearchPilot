@@ -1,6 +1,10 @@
 """Operator-owned academic configuration and conservative request accounting."""
 
+import hashlib
+import json
+import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -11,7 +15,6 @@ from ..providers import ProviderError
 
 APPROVED_MODEL = "gpt-5.4-mini-2026-03-17"
 PRICING_URL = "https://developers.openai.com/api/docs/models/gpt-5.4-mini"
-QUOTA_URL = "https://docs.openalex.org/how-to-use-the-api/rate-limits-and-authentication"
 
 
 class AcademicUnavailable(Exception):
@@ -25,6 +28,7 @@ class Price:
     output_per_million: Decimal
     verified_on: date
     source: str = PRICING_URL
+    service_tier: str = "default"
 
     def cost(self, input_tokens: int, output_tokens: int) -> Decimal:
         return (input_tokens * self.input_per_million + output_tokens * self.output_per_million) / 1_000_000
@@ -44,25 +48,54 @@ class LiveApproval:
     price: Price | None
     openalex_quota_verified_on: date | None
     openalex_requests_per_run: int
+    input_bound_verified_on: date | None = None
 
 
 class AcademicAccess:
-    """One grant per operator/service lifetime. Reservations are never refunded."""
+    """Persist one immutable grant in an explicitly provisioned operator journal."""
 
-    def __init__(self, approval: LiveApproval, settings: Settings, cache_dir: Path) -> None:
+    def __init__(
+        self, approval: LiveApproval, settings: Settings, cache_dir: Path, *,
+        journal: Path, second_run_approved: bool = False, expected_run: int | None = None,
+    ) -> None:
         self.approval = approval
         self.settings = settings
         self.cache_dir = cache_dir
-        self._runs = 0
-        self._reserved = Decimal(0)
-        self._suspended = False
+        self.journal = journal.resolve()
+        self.second_run_approved = second_run_approved
+        self.expected_run = expected_run
+
+    @staticmethod
+    def initialize_journal(path: Path) -> None:
+        path.touch(mode=0o600, exist_ok=False)
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute("""
+                CREATE TABLE approval (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), terms TEXT NOT NULL,
+                    runs INTEGER NOT NULL, reserved TEXT NOT NULL,
+                    active INTEGER NOT NULL, suspended INTEGER NOT NULL
+                )
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.journal.as_uri() + "?mode=rw", uri=True, timeout=1)
+
+    def _terms(self, price: Price) -> str:
+        grant = self.approval
+        terms = [
+            grant.provider, grant.model, sorted(grant.questions), grant.max_runs,
+            grant.attempts_per_run, grant.input_bytes, grant.input_token_bound, grant.output_tokens,
+            str(grant.budget_usd), str(price.input_per_million), str(price.output_per_million), price.service_tier,
+            price.verified_on.isoformat(), grant.openalex_quota_verified_on.isoformat(),
+            grant.input_bound_verified_on.isoformat(), grant.openalex_requests_per_run,
+            self.settings.max_model_calls, self.settings.max_tool_calls, self.settings.max_research_retries,
+        ]
+        return hashlib.sha256(json.dumps(terms, ensure_ascii=False).encode()).hexdigest()
 
     def reserve(self, question: str) -> "ModelMeter":
-        if self._suspended:
-            raise AcademicUnavailable("academic_approval_suspended")
         grant = self.approval
         price = grant.price
-        if price is None or price.model != grant.model or price.source != PRICING_URL or not (
+        if price is None or price.model != grant.model or price.source != PRICING_URL or price.service_tier != "default" or not (
             date.min < price.verified_on <= date.today()
             and all(rate.is_finite() and rate > 0 for rate in (price.input_per_million, price.output_per_million))
         ):
@@ -70,28 +103,65 @@ class AcademicAccess:
         if (
             grant.provider != "openai" or grant.model != APPROVED_MODEL or grant.model != self.settings.llm_model
             or self.settings.llm_provider != grant.provider or question not in grant.questions
-            or not 1 <= grant.max_runs or not 1 <= grant.attempts_per_run <= 32
+            or not 1 <= grant.max_runs <= 2 or not 1 <= grant.attempts_per_run <= 8
             or not 1 <= grant.input_bytes <= 262_144
             or grant.input_token_bound < grant.input_bytes + 2048
             or not 1 <= grant.output_tokens <= 16_384
             or grant.openalex_quota_verified_on is None
             or not date.min < grant.openalex_quota_verified_on <= date.today()
-            or grant.openalex_requests_per_run < 4 * self.settings.max_tool_calls
+            or self.settings.max_tool_calls > 12
+            or grant.openalex_requests_per_run < 1 + 4 * self.settings.max_tool_calls
         ):
             raise AcademicUnavailable("academic_authorization_invalid")
         if not self.settings.openai_api_key or not self.settings.openalex_api_key:
             raise AcademicUnavailable("academic_credentials_required")
+        if grant.input_bound_verified_on is None or not date.min < grant.input_bound_verified_on <= date.today():
+            raise AcademicUnavailable("academic_input_bound_unverified")
         reserve = price.cost(grant.input_token_bound, grant.output_tokens) * grant.attempts_per_run
-        if not grant.budget_usd.is_finite() or self._reserved + reserve > grant.budget_usd:
+        if not grant.budget_usd.is_finite():
             raise AcademicUnavailable("academic_budget_insufficient")
-        if self._runs >= grant.max_runs:
-            raise AcademicUnavailable("academic_run_limit")
-        self._reserved += reserve
-        self._runs += 1
+        try:
+            with closing(self._connect()) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+                terms = self._terms(price)
+                connection.execute(
+                    "INSERT OR IGNORE INTO approval VALUES (1, ?, 0, '0', 0, 0)", (terms,),
+                )
+                saved, runs, reserved, active, suspended = connection.execute(
+                    "SELECT terms, runs, reserved, active, suspended FROM approval WHERE id=1",
+                ).fetchone()
+                if saved != terms:
+                    raise AcademicUnavailable("academic_authorization_changed")
+                if suspended or active:
+                    raise AcademicUnavailable("academic_approval_suspended")
+                if runs >= grant.max_runs:
+                    raise AcademicUnavailable("academic_run_limit")
+                if self.expected_run is not None and self.expected_run != runs + 1:
+                    raise AcademicUnavailable("academic_unexpected_run")
+                if runs and not self.second_run_approved:
+                    raise AcademicUnavailable("academic_second_run_approval_required")
+                new_reserve = Decimal(reserved) + reserve
+                if new_reserve > grant.budget_usd:
+                    raise AcademicUnavailable("academic_budget_insufficient")
+                connection.execute(
+                    "UPDATE approval SET runs=runs+1, reserved=?, active=1 WHERE id=1", (str(new_reserve),),
+                )
+        except sqlite3.Error:
+            raise AcademicUnavailable("academic_journal_unavailable") from None
         return ModelMeter(grant, price, self.suspend)
 
+    def finish(self) -> None:
+        self._update("UPDATE approval SET active=0 WHERE id=1")
+
     def suspend(self) -> None:
-        self._suspended = True
+        self._update("UPDATE approval SET suspended=1 WHERE id=1")
+
+    def _update(self, statement: str) -> None:
+        try:
+            with closing(self._connect()) as connection, connection:
+                connection.execute(statement)
+        except sqlite3.Error:
+            raise AcademicUnavailable("academic_journal_unavailable") from None
 
 
 class ModelMeter:
@@ -123,10 +193,13 @@ class ModelMeter:
         self.prompt_tokens += prompt
         self.completion_tokens += completion
         if prompt > self.grant.input_token_bound or completion > self.grant.output_tokens:
-            self.bound_exceeded = True
-            if self._suspend:
-                self._suspend()
+            self.reject_configuration()
             raise ProviderError("Reported model usage exceeded authorization bound")
+
+    def reject_configuration(self) -> None:
+        self.bound_exceeded = True
+        if self._suspend:
+            self._suspend()
 
     def summary(self) -> dict:
         unknown = self.attempts - self.reported_attempts
@@ -141,6 +214,6 @@ class ModelMeter:
             "reported_output_tokens": self.completion_tokens if self.reported_attempts else None,
             "estimated_usd": str(conservative),
             "cost_basis": "Uncached token rates; missing usage charged at the authorized per-attempt estimate.",
-            "price_source": self.price.source, "price_verified_on": self.price.verified_on.isoformat(),
+            "service_tier": self.price.service_tier, "price_source": self.price.source, "price_verified_on": self.price.verified_on.isoformat(),
             "actual_billed_usd": None,
         }

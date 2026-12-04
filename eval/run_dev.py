@@ -248,7 +248,8 @@ def main():
             "revision": git("rev-parse", "HEAD"), "dataset_sha256": dataset_hash,
             "condition": args.condition, "adapter": "ScriptedInvestigator/ScriptedAssessor",
             "prompt_version": "day06-scripted", "embedding": asdict(FakeEmbedding.identity),
-            "cache": "fresh temporary Chroma per case", "settings": asdict(settings),
+            "cache": "fresh temporary Chroma per case",
+            "settings": {name: value for name, value in asdict(settings).items() if not name.endswith("_api_key")},
             "corpus_hashes": manifest["corpora"]["day06-synthetic"],
         }
     else:

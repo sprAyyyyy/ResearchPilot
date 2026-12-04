@@ -149,6 +149,7 @@ class ResearchService:
                                         max_output_tokens=meter.grant.output_tokens,
                                         max_input_bytes=meter.grant.input_bytes,
                                         before_request=meter.before_request, observe_usage=meter.observe_usage,
+                                        service_tier=meter.price.service_tier, on_configuration_error=meter.reject_configuration,
                                     )
                                     dependencies = Dependencies(
                                         model, ModelPlanner(model), ModelAssessor(model), registry, store,
@@ -177,8 +178,12 @@ class ResearchService:
                         await local_work(verify_report, report, request, store)
                         run = replace(run, report=report)
                 finally:
-                    if store is not None:
-                        store.close()
+                    try:
+                        if store is not None:
+                            store.close()
+                    finally:
+                        if meter is not None and not meter.bound_exceeded:
+                            academic.finish()
             elapsed_ms = round((monotonic() - started) * 1000, 2)
             verify_run_metrics(run, request, settings, elapsed_ms)
             execution = {

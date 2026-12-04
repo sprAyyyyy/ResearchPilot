@@ -7,6 +7,7 @@ import math
 from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from typing import Literal
 from urllib.parse import unquote
@@ -161,7 +162,16 @@ class OpenAlexProvider:
         self._store(identity, (paper,))
         return paper
 
-    async def _check_free_budget(self, deadline: float) -> None:
+    async def preflight_free_run(self, max_searches: int) -> None:
+        if not self._api_key or not 1 <= max_searches <= 12:
+            raise OpenAlexError("free_quota_unverified")
+        deadline = asyncio.get_running_loop().time() + self._deadline
+        async with asyncio.timeout_at(deadline):
+            await self._check_free_budget(deadline, searches=max_searches, require_free_singleton=True)
+
+    async def _check_free_budget(
+        self, deadline: float, *, searches: int = 1, require_free_singleton: bool = False,
+    ) -> None:
         # Reserve enough for every possible search attempt. The quota endpoint is free.
         payload = await self._request("/rate-limit", {}, deadline)
         quota = payload.get("rate_limit")
@@ -174,7 +184,9 @@ class OpenAlexProvider:
         remaining = quota.get("daily_remaining_usd")
         if any(type(value) not in (float, int) or not 0 <= value <= 1 for value in (price, remaining)):
             raise OpenAlexError("free_quota_unverified")
-        if remaining < price * _MAX_PAGES * (self._retries + 1):
+        if require_free_singleton and (type(costs.get("singleton")) not in (int, float) or costs["singleton"] != 0):
+            raise OpenAlexError("free_quota_unverified")
+        if Decimal(str(remaining)) < Decimal(str(price)) * _MAX_PAGES * (self._retries + 1) * searches:
             raise OpenAlexError("daily_quota_exhausted")
 
     async def _request(self, path: str, params: dict[str, str], deadline: float) -> dict:
