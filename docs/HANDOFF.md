@@ -276,3 +276,45 @@ Document ingestion is an explicit operator step. A timed-out native read
 can finish in its worker thread after the agent stops accepting results.
 The exact-span check establishes source integrity. Factual support and
 real semantic retrieval performance require independent validation.
+
+### Owner-approved pre-submission review
+
+The workflow runs lightweight checks and the locked CPU RAG/semantic suite
+as separate GitHub Actions jobs. The full job checks its pytest XML report
+for zero skips and for both the Chroma persistence and local test-weight
+encoding cases. Hugging Face offline flags are set in both jobs.
+
+The replacement tests cover failure on both sides of manifest publication.
+A failed vector batch leaves the prior revision active. A failed old-vector
+delete leaves the new revision active and the old vectors invisible to
+retrieval. The ingest call reports the cleanup failure. Retrying the same
+replacement removes the inactive vectors. The local index may retain those
+vectors until retry and should remain private.
+
+Pretrained downloads require separate owner approval. Cloud status confirmed
+that the restricted allowlist is enforced and excludes `huggingface.co`.
+The recorded CONNECT to that exact host was denied before any redirect.
+For the narrow HTTPS download path, use `HF_HUB_DISABLE_XET=1` and allow
+`huggingface.co` plus the exact file-serving hostname returned by the
+pinned safetensors request. Hugging Face can select the storage hostname by
+region and protocol. After the hub host has been approved, an authorized
+HEAD request without following redirects can identify the additional
+hostname without fetching weights. Keep signed redirect URLs private.
+The exact redirect host for this Cloud instance is unverified.
+See [Hugging Face's proxy and firewall documentation](https://huggingface.co/docs/hub/en/models-downloading#downloading-behind-a-proxy-or-firewall).
+
+Prefix the explicit `hf download` command above with
+`HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1` for the narrow
+anonymous download path. Retain the pinned revision and file allowlist.
+The weights are 90.9 MB plus small config and tokenizer files. Budget
+about 200 MB of free cache space for the snapshot and temporary download
+headroom, in addition to the measured 1.4 GiB installed environment and
+package cache. Run the demo with `HF_HUB_OFFLINE=1` after provisioning.
+
+The pre-submission locked rerun returned exit 0 for sync, Ruff, and pytest
+in both profiles. Lightweight pytest reported 111 passed and 28 optional
+skips. Full pytest reported 139 passed and zero skips. A separate Python
+process reopened the Chroma index, resolved the compass excerpt at
+`[0, 54)`, and independently recomputed its matching SHA-256.
+The fixture's original labels were preserved. Macro Recall@5 was 2/3,
+micro Recall@5 was 4/5, and MRR@5 was 2/3.

@@ -47,6 +47,9 @@ def main() -> None:
             "mode": "synthetic deterministic token hash",
             "documents": len(paper_ids), "chunks": chunk_count, "query_count": len(cases),
             "recall_at_5_macro": sum(case["recall_at_5"] for case in cases) / len(cases),
+            "recall_at_5_micro": sum(case["matched"] for case in cases) / sum(
+                case["denominator"] for case in cases
+            ),
             "mrr_at_5": sum(case["reciprocal_rank_at_5"] for case in cases) / len(cases),
             "cases": cases,
         }, indent=2))

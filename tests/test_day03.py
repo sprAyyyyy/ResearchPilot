@@ -279,6 +279,30 @@ def test_partial_ingestion_preserves_active_revision(monkeypatch, store):
     assert old_id not in store._collection.get()["ids"]
 
 
+def test_failed_prune_keeps_old_chunks_invisible_and_retry_recovers(monkeypatch, store):
+    paper = SYNTHETIC_PAPERS[0]
+    store.ingest(paper)
+    old = store.retrieve_evidence("compass", [paper.paper_id], 1).evidence[0]
+    replacement = replace(paper, abstract="The new version describes a lighthouse.")
+
+    def fail_delete(*args, **kwargs):
+        raise RuntimeError("Injected prune failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store._collection, "delete", fail_delete)
+        with pytest.raises(RuntimeError, match="Injected prune failure"):
+            store.ingest(replacement)
+
+    assert store._collection.count() == 2
+    assert not store.validate_evidence(old)
+    current, = store.retrieve_evidence("compass", [paper.paper_id], 5).evidence
+    assert current.excerpt == replacement.abstract
+    assert store.validate_evidence(current)
+
+    chunks = store.ingest(replacement)
+    assert store._collection.get()["ids"] == [chunk.chunk_id for chunk in chunks]
+
+
 def test_empty_filter_and_top_k(store):
     compass = SYNTHETIC_PAPERS[0].paper_id
     assert store.retrieve_evidence("compass", [compass], 5).evidence == ()
