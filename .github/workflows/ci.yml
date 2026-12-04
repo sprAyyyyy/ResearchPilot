@@ -9,7 +9,16 @@ permissions:
 
 jobs:
   bootstrap:
+    name: Offline tests (${{ matrix.profile }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [lightweight, rag-semantic]
+    env:
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -18,6 +27,34 @@ jobs:
         with:
           python-version-file: .python-version
       - run: python -m pip install uv==0.13.9
-      - run: uv sync --locked
-      - run: uv run --locked --offline ruff check .
-      - run: uv run --locked --offline pytest -q
+      - name: Lightweight locked suite
+        if: matrix.profile == 'lightweight'
+        run: |
+          uv sync --locked
+          uv run --locked --offline ruff check .
+          uv run --locked --offline pytest -q
+      - name: Full locked CPU suite
+        if: matrix.profile == 'rag-semantic'
+        run: |
+          uv sync --locked --extra rag --extra semantic
+          uv run --locked --offline --extra rag --extra semantic ruff check .
+          uv run --locked --offline --extra rag --extra semantic pytest -q --junitxml="$RUNNER_TEMP/rag-tests.xml"
+      - name: Require integration tests to run
+        if: matrix.profile == 'rag-semantic'
+        run: |
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "rag-tests.xml")
+          cases = {case.attrib["name"]: case for case in report.iter("testcase")}
+          required = {
+              "test_persistence_and_idempotent_ingestion",
+              "test_actual_sentence_transformers_encode_with_generated_local_weights",
+          }
+          missing = required - cases.keys()
+          skipped = [case for case in cases.values() if case.find("skipped") is not None]
+          if missing or skipped:
+              raise SystemExit(f"Missing required tests: {sorted(missing)}; skipped: {len(skipped)}")
+          PYTHON

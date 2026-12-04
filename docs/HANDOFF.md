@@ -144,3 +144,316 @@ search and lookup tool turns, rejection of fixture calls and invalid
 arguments, and successful completion. Singleton tests verify matching IDs,
 rejected redirects and `miss, miss, hit` following a mismatch and then a
 matching response. No live OpenAI or OpenAlex calls were made for the fixes.
+
+## Day 3 RAG evidence
+
+On 2026-12-03, the observed remote `main` was
+`3a26ffae3d67bddb4f693157aff365b45a0bd65f`. Local branch
+`day/03-rag-engine` starts at that commit. Before edits, locked sync,
+Ruff, and pytest each exited 0, with 83 pytest passes. The Cloud environment
+provided Linux x86_64, Python 3.12.14, uv 0.13.9, three visible logical CPUs,
+a two-CPU cgroup quota, an 8 GiB cgroup memory limit, and 7.5 GiB initial
+workspace disk availability. The optional installation occupied about
+1.4 GiB in the virtual environment. Torch resolved to the CPU wheel.
+
+### Reproduce verification
+
+```sh
+uv sync --locked
+uv run --locked --offline ruff check .
+uv run --locked --offline pytest -q
+uv run --locked --offline python -m researchpilot.cli
+
+uv sync --locked --extra rag --extra semantic
+uv run --locked --offline --extra rag --extra semantic ruff check .
+uv run --locked --offline --extra rag --extra semantic pytest -q
+uv run --locked --offline --extra rag python -m researchpilot.rag_demo
+uv run --locked --offline --extra rag python eval/day03_fixture.py
+```
+
+Locked base sync and Ruff exited 0. Base pytest exited 0 with 111 passed
+and 27 skipped (25 Chroma cases and two actual Sentence Transformers cases). Locked sync with both extras and Ruff
+exited 0. The full offline suite exited 0 with 138 passed including the
+original 83 cases. Tests exercise real local Chroma persistence, duplicate
+and changed documents, interrupted writes, selection filters, namespace
+isolation, corrupted manifest and evidence checks, and the registry's
+attempt cap and deadline. A replayed OpenAlex singleton response passes
+through the real Day 2 adapter, ingestion, Chroma, and evidence validation.
+Day 3 tests deny Python socket connections and DNS. The demos and fixture
+measurements use no LLM.
+
+### Synthetic demo and development fixture
+
+The demo returned three synthetic spans and `verified: true` (exit 0).
+The first was `fixture-compass` at rank 1 with score 0.4264014959335327,
+excerpt `The amber compass points north beside the observatory.`,
+offsets `[0, 54)`, and these identities:
+
+- Document `doc:57386c8f1c2718f7587a904f38e5d522d53fb2350d48120be97aac1e6f1c5f25`
+- Chunk `chunk:465466f5d4538ba580989347a67fd060dcddad93849998499098781ec478521a`
+- Evidence `evidence:161f2ee9bbe3d07702bd7f1af0bd281b24485b24b682e1f2675ce8e44bc05366`
+- Source and excerpt SHA-256
+  `8a1c008e85e558ebf16c8a1fe4234b12ee5771168c4967af8b00db8be331c5ef`
+
+The fixture run used 7 documents, 7 chunks, 3 eligible queries, and the
+128-dimensional deterministic token hash. Each alias in the recorded
+ranking denotes one exact evidence ID.
+
+| Alias | Evidence ID |
+|---|---|
+| compass | `evidence:161f2ee9bbe3d07702bd7f1af0bd281b24485b24b682e1f2675ce8e44bc05366` |
+| orchard | `evidence:b5a4caacd8f23c19ca65277c82a9deaa2171100e4c1eea43d0853c6a6d8ccaa4` |
+| clock | `evidence:4a5693fc0b341699ad1af02b2630d28d8e08102306c42ffdecbedebac8777e40` |
+| train | `evidence:28950d84fea0194d1b1b296b78633f6aed474754696b0558c8007ff6d4d1f215` |
+| lantern | `evidence:9a3ac6b7f5c3ea0ef9b841799ef805f4caf56bbd1227aa261b502cf6b72aaae0` |
+| piano | `evidence:701422dff693d8d6b50038338457ec02a958bcf9b230e7a0dc1ace4f3aeacc13` |
+| kite | `evidence:95f892bd105a8a37147acef4783aae5378be35c4ac7623f453eb42ac423ccc03` |
+
+| Query | Relevant labels | Observed top 5, ranked | Recall@5 | RR@5 |
+|---|---|---|---:|---:|
+| amber compass observatory | compass, lantern | compass, lantern, piano, clock, kite | 2/2 | 1 |
+| midnight clock train | clock, train | clock, train, piano, lantern, kite | 2/2 | 1 |
+| fruit trees | orchard | clock, train, lantern, piano, kite | 0/1 | 0 |
+
+The fixture command exited 0. Macro Recall@5 and MRR@5 were both
+`(1 + 1 + 0) / 3 = 0.6667`. There were 4 retrieved relevant IDs out
+of 5 labels overall. Chroma can choose different ordering at score ties.
+The run is development-only and uses synthetic data and fake embeddings.
+
+### Local MiniLM and optional OpenAlex run
+
+Verified against the official [model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2),
+[pinned configuration](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/blob/c9745ed1d9f207416be6d2e6f8de32d1f16199bf/sentence_bert_config.json)
+and [safetensors metadata](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/blob/c9745ed1d9f207416be6d2e6f8de32d1f16199bf/model.safetensors).
+The pinned snapshot is Apache-2.0 with 384 output dimensions, 256 total
+input tokens, and a 90.9 MB safetensors file plus small tokenizer,
+configuration, and pooling files. Cloud's proxy rejected direct model host
+requests with HTTP 403. The local-only demonstration with an empty cache
+exited 1 before OpenAlex search. The adapter passed mocked encode and
+tokenizer contracts, the actual library's empty-cache test, and an actual
+Sentence Transformers encode with generated test-only random weights.
+That initial run stopped before downloading weights or calling OpenAlex.
+See the completed pretrained verification below for measured results.
+
+If the owner explicitly approves downloading this model and the restricted
+network permits the pinned files, provision the snapshot in the ignored
+cache directory. The download command is separate from inference.
+
+```sh
+uv sync --locked --extra rag --extra semantic
+env -u HF_HUB_OFFLINE -u TRANSFORMERS_OFFLINE \
+  HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
+  uv run --locked --offline --extra rag --extra semantic hf download \
+  sentence-transformers/all-MiniLM-L6-v2 \
+  --revision c9745ed1d9f207416be6d2e6f8de32d1f16199bf \
+  --cache-dir .cache/hf \
+  --include '*.json' 'vocab.txt' 'model.safetensors'
+
+# Real embeddings over original synthetic text, entirely local after provisioning
+HF_HUB_OFFLINE=1 uv run --locked --offline --extra rag --extra semantic \
+  python -m researchpilot.rag_demo --model-cache .cache/hf
+
+# Explicit OpenAlex search with an approved free-tier OPENALEX_API_KEY
+HF_HUB_OFFLINE=1 uv run --locked --offline --extra rag --extra semantic \
+  python -m researchpilot.rag_demo --model-cache .cache/hf \
+  --openalex-query 'information retrieval' --query 'ranking methods'
+```
+
+The uv offline flag controls dependency access. Only the explicit
+`--openalex-query` flag enables the demo's OpenAlex request. The demo uses
+the existing Day 2 quota preflight and searches for at most five normalized
+records, then ingests only available abstracts. It writes a temporary local
+index and prints excerpts locally. Keep third-party source text, index
+directories, and model files out of public artifacts.
+
+### Review scope
+
+Proposed PR **Day 3 — Abstract-first RAG and verified evidence retrieval**,
+base `main`, head `day/03-rag-engine`. See the [Day 3 learning guide](learning/day-03.md)
+for the code walkthrough, debugging case, and independent exercise. The
+owner should reproduce the offline demo and explain the overlap tradeoff.
+
+The index is intended for a small local corpus in one owning process.
+Document ingestion is an explicit operator step. A timed-out native read
+can finish in its worker thread after the agent stops accepting results.
+The exact-span check establishes source integrity. Factual support and
+real semantic retrieval performance require independent validation.
+
+### Owner-approved pre-submission review
+
+The workflow runs lightweight checks and the locked CPU RAG/semantic suite
+as separate GitHub Actions jobs. The full job checks its pytest XML report
+for zero skips and for both the Chroma persistence and local test-weight
+encoding cases. Hugging Face offline flags are set in both jobs.
+
+The replacement tests cover failure on both sides of manifest publication.
+A failed vector batch leaves the prior revision active. A failed old-vector
+delete leaves the new revision active and the old vectors invisible to
+retrieval. The ingest call reports the cleanup failure. Retrying the same
+replacement removes the inactive vectors. The local index may retain those
+vectors until retry and should remain private.
+
+Pretrained downloads require separate owner approval. Cloud status confirmed
+that the restricted allowlist is enforced and excludes `huggingface.co`.
+The recorded CONNECT to that exact host was denied before any redirect.
+For the narrow HTTPS download path, use `HF_HUB_DISABLE_XET=1` and allow
+`huggingface.co` plus the exact file-serving hostname returned by the
+pinned safetensors request. Hugging Face can select the storage hostname by
+region and protocol. After the hub host has been approved, an authorized
+HEAD request without following redirects can identify the additional
+hostname without fetching weights. Keep signed redirect URLs private.
+The exact redirect host for this Cloud instance is unverified.
+See [Hugging Face's proxy and firewall documentation](https://huggingface.co/docs/hub/en/models-downloading#downloading-behind-a-proxy-or-firewall).
+
+Prefix the explicit `hf download` command above with
+`HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1` for the narrow
+anonymous download path. Retain the pinned revision and file allowlist.
+The weights are 90.9 MB plus small config and tokenizer files. Budget
+about 200 MB of free cache space for the snapshot and temporary download
+headroom, in addition to the measured 1.4 GiB installed environment and
+package cache. Run the demo with `HF_HUB_OFFLINE=1` after provisioning.
+
+The pre-submission locked rerun returned exit 0 for sync, Ruff, and pytest
+in both profiles. Lightweight pytest reported 111 passed and 28 optional
+skips. Full pytest reported 139 passed and zero skips. A separate Python
+process reopened the Chroma index, resolved the compass excerpt at
+`[0, 54)`, and independently recomputed its matching SHA-256.
+The fixture's original labels were preserved. Macro Recall@5 was 2/3,
+micro Recall@5 was 4/5, and MRR@5 was 2/3.
+
+### Independent review follow-up
+
+The evidence tool now applies the request's inclusive year bounds before
+ranking. Undated sources are excluded if either bound is set. Confirmed
+retractions are always excluded and old evidence becomes invalid when
+the active source is marked retracted. Unknown retraction status remains
+nullable. The source manifest version is 2. Rebuild a legacy index into
+a fresh directory by re-ingesting its papers. The prior directory is
+preserved and text-derived evidence IDs remain stable. The evidence
+tool accepts up to 22,000 serialized characters while retaining its
+original decoded query and paper limits. Duplicate, unknown, malformed,
+and oversized arguments are rejected.
+
+The locked lightweight rerun reported 117 passed and 34 optional skips.
+The full CPU rerun reported 151 passed with zero skips, preserving the
+139 reviewed cases. Sync, Ruff, pytest, the Day 1 offline demo and the
+synthetic RAG demo all exited 0.
+
+The authorized, anonymous HEAD request for the pinned safetensors file
+ended with proxy CONNECT 403 at `huggingface.co`. Cloud reported a current
+enforced restricted policy and that hostname was absent from the effective
+allowlist. No redirect hostname was reached and no model files were
+downloaded. Pretrained evaluation and the dependent OpenAlex semantic
+demonstration remain unrun. The existing generated test-weight test passed
+with the actual Sentence Transformers library.
+
+The frozen token-hash fixture retained all seven documents, seven chunks
+and three cases. Its ranked outputs matched the table above. Macro recall
+and MRR at 5 were 2/3, and micro recall at 5 was 4/5. A single local run
+spent 1.051 seconds initializing and populating the index and 13.64 ms
+across three queries (4.00, 4.65 and 4.99 ms). Query timing includes
+embedding and Chroma retrieval and excludes the post-query evidence
+verification. This is a small development experiment.
+
+Once the authorized pinned cache is available, run the same evaluation
+with its original labels and queries:
+
+```sh
+HF_HUB_OFFLINE=1 uv run --locked --offline --extra rag --extra semantic \
+  python eval/day03_fixture.py --model-cache .cache/hf
+```
+
+The evaluator reports model setup, index build and per-query timings with
+ranked evidence IDs. Use the explicit OpenAlex demo above for a separate
+free-tier academic abstract run.
+
+### Initial pretrained verification attempt, 2026-12-03
+
+PR #4 and remote branch `day/03-rag-engine` resolved to
+`46c9a8ab7f5563a2f852cb461b49a70a6472aefe`. A separate checkout kept the
+existing workspace checkout intact.
+
+Cloud reported the restricted policy enforced with `huggingface.co` and
+`api.openalex.org` allowed. An anonymous HEAD for the pinned
+`model.safetensors` returned HTTP 302 at `huggingface.co`. A HEAD to the
+redirect target failed during proxy CONNECT with 403 Forbidden. The exact
+hostname is `us.aws.cdn.hf.co`. No weights were transferred. The offline
+demo with an empty `.cache/hf` exited 1 at model loading. The pretrained
+inference, semantic comparison, and abstract retrieval demo remain pending
+until the file host is allowed. The existing OpenAlex free-quota preflight
+passed using only the free `/rate-limit` endpoint. No works search ran.
+
+```sh
+uv sync --locked --extra rag --extra semantic
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+uv run --locked --offline --extra rag --extra semantic ruff check .
+uv run --locked --offline --extra rag --extra semantic pytest -q -rs
+uv run --locked --offline --extra rag --extra semantic python eval/day03_fixture.py
+```
+
+Sync, Ruff, pytest and the token-hash fixture exited 0. Pytest reported
+151 passed, zero skips, in 12.79 seconds. The baseline reproduced the
+recorded rankings over seven documents, seven chunks, and three queries.
+Macro Recall@5 and MRR@5 were 2/3, and micro Recall@5 was 4/5.
+
+After access is granted, repeat the HEAD probe before downloading. Use
+the pinned download command above with `HF_HUB_DISABLE_XET=1` and
+`HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, with the two offline flags unset for
+the download. After provisioning, restore both offline flags and run
+the two demos above. Then run the same fixture with
+`--model-cache .cache/hf` to measure the pretrained comparison against
+the frozen labels.
+
+### Completed pretrained verification, 2026-12-03
+
+Verification used PR #4 source commit `46c9a8ab7f5563a2f852cb461b49a70a6472aefe`.
+After the allowlist update, anonymous HEAD succeeded with HTTP 302 at
+`huggingface.co` and HTTP 200 at `us.aws.cdn.hf.co`. The pinned download
+command above exited 0 with Xet and implicit tokens disabled. The
+90,868,376-byte model file had SHA-256
+`53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db`.
+
+With both offline flags enabled and Python socket connections and DNS
+blocked, MiniLM loaded on CPU from the pinned local cache and encoded
+three texts. All vectors had 384 finite components. Their L2 norms were
+1.000000060, 1.000000026, and 1.000000058. The synthetic MiniLM demo
+exited 0 and verified all three evidence spans.
+
+The fixture commands above ran sequentially in fresh processes. The
+original seven documents, seven chunks, three queries and exact
+relevance labels were used for both embedders. Parentheses show
+relevant hits over labels, reciprocal rank, and query time in ms.
+
+| Query | Token hash top 5 (hits, RR, ms) | Pretrained MiniLM top 5 (hits, RR, ms) |
+|---|---|---|
+| `amber compass observatory` | compass, lantern, piano, clock, kite (2/2, 1, 1.83) | compass, lantern, clock, kite, train (2/2, 1, 10.22) |
+| `midnight clock train` | clock, train, piano, lantern, kite (2/2, 1, 1.47) | train, clock, compass, piano, lantern (2/2, 1, 9.80) |
+| `fruit trees` | clock, train, lantern, piano, kite (0/1, 0, 1.56) | orchard, kite, clock, lantern, compass (1/1, 1, 10.96) |
+
+| Embedder | Macro Recall@5 | Micro Recall@5 | MRR@5 | Setup (s) | Index build (s) | Total query time (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Token hash | 0.6667 | 0.8000 | 0.6667 | 0.000001 | 0.528 | 4.87 |
+| MiniLM | 1.0000 | 1.0000 | 1.0000 | 3.688226 | 0.786 | 30.97 |
+
+Each run verified its returned fixture evidence. Query timing covers
+embedding and Chroma retrieval and excludes evidence verification.
+These are single-run CPU timings on a small synthetic development set.
+
+The explicit live OpenAlex command above passed the adapter's free-quota
+gate and returned 5 normalized records, yielding 4 indexed abstracts and
+5 chunks. The model ran locally. The demo exited 0 and the following abstract spans
+passed both built-in evidence validation and a separate recomputation
+of the source slice, source and excerpt SHA-256, and document, chunk
+and evidence IDs. Offsets are half-open Unicode code point ranges.
+
+| Rank | Work | Offsets | Evidence ID | Source SHA-256 | Excerpt SHA-256 |
+|---:|---|---|---|---|---|
+| 1 | [W1660390307](https://openalex.org/W1660390307) | `[0, 718)` | `evidence:619497866a381dac38a4c020e42843aba164baa78f113152742e6ebbfac737f8` | `c26b0802ee4a2a956ae51203e9cf81a7a60e9246e6dcb04959bce5dc91801803` | `c26b0802ee4a2a956ae51203e9cf81a7a60e9246e6dcb04959bce5dc91801803` |
+| 2 | [W4213009331](https://openalex.org/W4213009331) | `[0, 974)` | `evidence:9502452ff8f2cd491c8c5f4da60048259f813f1ede645a2c7dba89e49886b680` | `ea9402337b2d49876f6d27aee57283fa15ef47938eb5497037697490bbaeaaad` | `ea9402337b2d49876f6d27aee57283fa15ef47938eb5497037697490bbaeaaad` |
+| 3 | [W1532325895](https://openalex.org/W1532325895) | `[0, 974)` | `evidence:e01cc18310c5805e0e81844ca11e6bc09eea82b4884895db789386fa246399bf` | `ea9402337b2d49876f6d27aee57283fa15ef47938eb5497037697490bbaeaaad` | `ea9402337b2d49876f6d27aee57283fa15ef47938eb5497037697490bbaeaaad` |
+
+The OpenAlex run verified abstract retrieval and evidence integrity.
+Ranks 2 and 3 had identical abstract text under distinct OpenAlex work IDs.
+The run used abstracts and included no academic relevance judgments. No paid API calls
+were made. Local full-profile Ruff and pytest exited 0 with 151 tests
+passed, zero skips, in 7.45 seconds.
