@@ -123,6 +123,18 @@ class ChromaEvidenceStore:
                 anonymized_telemetry=False, chroma_otel_collection_endpoint="", chroma_otel_granularity="none",
             ),
         )
+        self._client = client
+        try:
+            self._initialize(client, path, descriptor)
+        except BaseException:
+            client.close()
+            raise
+
+    def close(self) -> None:
+        """Release the Chroma system before removing an owned index directory."""
+        self._client.close()
+
+    def _initialize(self, client, path: Path, descriptor: str) -> None:
         self._collection = client.get_or_create_collection(
             self.collection_name, configuration={"hnsw": {"space": "cosine"}},
             embedding_function=None, metadata={"identity": descriptor},
@@ -280,6 +292,11 @@ class ChromaEvidenceStore:
                 score = max(-1.0, min(1.0, 1.0 - distance))
                 results.append(_evidence(source, chunk, rank, score))
             return RetrievalResult(self.corpus, tuple(results))
+
+    def validate_source_title(self, paper_id: str, title: str | None) -> bool:
+        with self._transaction() as db:
+            stored = self._load(db, paper_id)
+            return stored is not None and stored[0].title == title
 
     def validate_evidence(self, evidence: Evidence) -> bool:
         with self._transaction() as db:

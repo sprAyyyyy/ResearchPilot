@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+from .documents import stable_id
 from .retrieval import Evidence
 from .schemas import SourceIssue
 from .tools import SearchArguments
@@ -28,6 +29,10 @@ class Claim:
     text: str
     evidence_ids: tuple[str, ...]
     assessment: Assessment
+
+    @property
+    def claim_id(self) -> str:
+        return stable_id("claim", self.subquestion_id, self.text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +69,13 @@ class ResearchReport:
     source_issues: tuple[SourceIssue, ...] = ()
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True, allow_nan=False)
+        return json.dumps(self.to_dict(), ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+    def to_dict(self) -> dict:
+        payload = asdict(self)
+        for row, claim in zip(payload["findings"], self.findings, strict=True):
+            row["claim_id"] = claim.claim_id
+        return payload
 
     def render(self) -> str:
         quarantined = {issue.paper_id for issue in self.source_issues}

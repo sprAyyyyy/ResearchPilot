@@ -12,7 +12,7 @@ Phase 0: design pack prepared; owner authorized public repository and initial do
 | Day 3 RAG and evidence retrieval | Implemented and pretrained verification complete | Tested PR #4 source `46c9a8ab7f5563a2f852cb461b49a70a6472aefe`. Offline 384-dimensional unit embeddings verified. MiniLM macro Recall@5 1.0000 vs token hash 0.6667. Free-tier OpenAlex abstract retrieval and evidence integrity verified. Ruff passed and all 151 full CPU tests passed. |
 | Day 4 MCP server and client | Implemented and verified offline | Branch `day/04-mcp-integration` from verified main `97b05527a06faa58b5969e1df967ce47a72a7187`. Official SDK 2.3.0 negotiated `2026-07-28` over stdio. Ruff passed in both profiles. Lightweight suite 117 passed, 35 skipped. Full CPU/MCP suite 170 passed, zero skips. Four offline demos exited 0. Independent review fixes compose MCP papers with local RAG and support bounded escaped Unicode search. Review-fix rerun: 126 lightweight passed with 35 skips, and 182 full passed with zero skips. |
 | Day 5 LangGraph research workflow | Implemented and verified offline | Branch `day/05-langgraph-workflow` from `f3429dbc49c4c8036c2a444c77c7fcf55d8f13b4`. Official LangGraph 1.2.25. Locked lightweight 126 passed, 36 skipped. Pre-submission full CPU/MCP/graph 221 passed, zero skips. Independent review fixes verified with 225 full tests, zero skips. All offline demos exited 0. |
-| Day 6 report and application | Pending | — |
+| Day 6 report and application | Implemented and verified offline | Branch `day/06-product-interface` from verified post-merge main `63a4e6cf39867b873689eb6f692042bba46cd7e9`. Lightweight 126 passed, 37 skipped. Full CPU/RAG/semantic/MCP/graph/app 260 passed, zero skips. Both Ruff checks, CI XML gate, seven offline demos, real localhost API/UI integration, and Chromium exports passed. |
 | Day 7 MVP | Not started | — |
 | Day 8–13 optimization and evaluation | Not started | — |
 | Day 14 release | Not started | — |
@@ -20,3 +20,11 @@ Phase 0: design pack prepared; owner authorized public repository and initial do
 See [Handoff](docs/HANDOFF.md) for exact reproduction commands and remaining decisions.
 
 Record date, commit SHA, task status, exact commands, pass/fail evidence, known blockers and next day for each update.
+
+Day 6 pre-submission review rechecked the locked profiles, added source-title
+validation and expired-run download feedback, and preserved
+[the Chromium demonstration and sample exports](docs/demo/day-06/).
+
+Day 6 independent review follow-up made native worker draining nonblocking
+through repeated cancellation and added final run metrics validation. The
+full CI gate now requires the localhost disconnect and health regression.

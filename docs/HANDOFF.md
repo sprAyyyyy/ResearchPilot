@@ -715,3 +715,148 @@ explicit lookup and checks child exit and closed pipes.
 uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph \
   pytest -q tests/test_day04.py -k 'source_retraction_invalidation or source_refresh_failure or retraction_status'
 ```
+
+## Day 6 verified local application, 2026-12-04
+
+Remote `main` matched `63a4e6cf39867b873689eb6f692042bba46cd7e9`.
+The [post-merge Offline checks workflow](https://github.com/sprAyyyyy/ResearchPilot/actions/runs/47424501745)
+completed successfully before implementation. The dedicated local branch is
+`day/06-product-interface`. The baseline lightweight and complete profiles
+exited 0 with 126 passed / 36 skipped and 225 passed / zero skipped respectively.
+
+### Locked verification
+
+```sh
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+export STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+
+uv sync --locked
+uv run --locked --offline ruff check .
+uv run --locked --offline pytest -q --junitxml=/tmp/researchpilot-light.xml
+
+uv sync --locked --extra rag --extra semantic --extra mcp --extra graph --extra app
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app ruff check .
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  pytest -q --junitxml=/tmp/researchpilot-full.xml
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  pytest -q tests/test_day06.py
+```
+
+Both locked installs and Ruff invocations exited 0. Lightweight pytest
+exited 0 with 126 passed and 37 dependency skips, including the application
+module. Full pytest exited 0 with 260 passed and zero skips, including
+all 225 baseline cases and 35 Day 6 cases. The CI XML gate, extracted from
+`.github/workflows/ci.yml` and run against the full XML, exited 0. The
+full locked profile uses Python 3.12.14 and all 135 baseline locked
+package name/version/source entries remain present. Package metadata and
+the executed integration establish compatibility for FastAPI 0.165.1,
+Uvicorn 0.55.0 and Streamlit 1.68.0 with HTTPX 0.28.1, Pydantic 2.14.4,
+MCP 2.3.0, LangGraph 1.2.25 and ChromaDB 1.5.9.
+
+All seven existing offline demos exited 0 with the locked full profile.
+The command prefix is
+`uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app python -m`
+followed by:
+
+- `researchpilot.cli`
+- `researchpilot.rag_demo`
+- `researchpilot.mcp_integration.demo`
+- `researchpilot.mcp_integration.demo --agent`
+- `researchpilot.research_demo normal`
+- `researchpilot.research_demo research`
+- `researchpilot.research_demo partial`
+
+### Local application evidence
+
+Reproduce with the two commands in the [README](../README.md#local-researchpilot-demo).
+The managed host reserves port 8000. Verification used loopback backend
+port 18000 and Streamlit port 8501 with `RESEARCHPILOT_API_PORT=18000`.
+Health and Swagger returned HTTP 200. Whitespace-only question input
+returned HTTP 422. The localhost concurrency test returned HTTP 429
+for a second request and verified real MCP child reaping after the
+first client disconnected. Injected startup failure returned an HTTP
+200 failed research result with zero graph attempts. A graph timeout
+returned a failed report and tests confirmed child and store cleanup.
+
+| Scenario | HTTP / report | Termination | Candidates / selected | Model / tool / retry counts | Graph ms | Service ms |
+|---|---|---|---|---|---:|---:|
+| normal | 200 / complete | sufficient | 2 / 2 | 3 / 2 / 0 | 50.68 | 772.01 |
+| research | 200 / complete | sufficient | 2 / 2 | 6 / 4 / 1 | 61.78 | 722.80 |
+| partial | 200 / partial | search_limit | 1 / 1 | 7 / 4 / 2 | 54.95 | 749.50 |
+
+In the measured normal trace, MCP discovery succeeded, `search_papers`
+ran over stdio and `retrieve_evidence` ran locally. The graph reported
+`verifier: sufficient` and `report_composer: complete`. The MCP connection
+recorded `stdio: context_closed`. The independent process-handle tests
+asserted exit status and stream closure. The browser verification launched
+Chromium headless through Playwright. It displayed offline Swagger, complete
+and partial results, the evidence tab and validation feedback. Browser
+actions downloaded both formats, and the JSON and Markdown matched the
+accepted ledger. The observed browser traffic stayed on loopback.
+No live academic requests, paid model calls, or pretrained weights were used.
+
+The local app retains 16 reports per process until overwritten or restart.
+The graph deadline excludes startup and cleanup. Local evidence is an
+as-of-run snapshot. Scripted assessment illustrates semantics and carries
+no scientific-validation guarantee. The localhost app assumes a trusted
+single user and has no production security or durable data layer.
+
+Proposed pull request title **Day 6 — Verified research reports and local FastAPI/Streamlit application**.
+Reproduce the UI and trace an evidence span through the exported report before
+reviewing the next milestone. [Lesson and exercise](learning/day-06.md)
+
+### Owner-approved pre-submission review
+
+The review started from local commit
+`c9fcf1db5470b09163d01cd02f4c2b121e742917`. The report boundary now checks the
+reference title against the active source manifest, in addition to matching
+the evidence ID, year, DOI, URL, and access level. A regression case rejects a
+fabricated title. A 404 during UI download now explains that the run is no
+longer stored. The UI tests cover this path and preserve the real localhost
+integration. Normal completion, validation rejection, timeout, cancellation,
+and disconnect retain the worker-join, MCP teardown, and store cleanup order.
+A native call already in progress can delay the service response and cleanup
+past the graph deadline.
+
+The reviewed revision keeps all 260 full-profile tests. Both locked installs,
+both Ruff checks, both pytest profiles, targeted Day 6 pytest, the XML gate,
+and all seven offline demos exited 0. Lightweight pytest reported 126 passed
+and 37 dependency skips. The full profile reported 260 passed with zero
+skips, including 35 Day 6 cases.
+
+The Chromium replay used loopback ports 18001 and 8502. It rendered Swagger
+OpenAPI 3.1, displayed both report states and validation feedback, and
+downloaded and compared the sample exports. Browser HTTP requests stayed
+on loopback. [Actual demonstration captures and exports](demo/day-06/)
+
+### Independent review follow-up for PR #7
+
+The owned index executor serializes native operations. On cancellation, the
+service joins it from another thread and shields the join until it finishes.
+This keeps the API event loop available and preserves cancellation after the
+worker exits. MCP teardown, Chroma close and temp-directory removal precede
+admission release. Cleanup can run beyond the graph deadline.
+
+The new localhost test holds a worker with synchronization events, disconnects
+its HTTP client, and observes the executor enter shutdown. It cancels the owning
+task again while the worker is held, verifies health returns 200 and a second
+submission returns 429, then confirms that the worker can still query its
+Chroma index. After release the test verifies that the worker and MCP child
+have exited, Chroma has closed, the temp directory is gone, and a later
+submission returns 200. The full CI XML gate requires this test.
+
+At publication the service checks integer usage against its configured caps
+and the graph's hard re-search cap. Candidate and selected-source counters
+must respect graph and request bounds. Report references and distinct evidence
+sources must fit within reserved selection slots, including when a source has
+been invalidated. Graph and service timings must be finite and nonnegative,
+and the service elapsed time must cover the graph elapsed time. Invalid
+results return a sanitized 500 and neither report export can read them.
+
+Re-running the locked commands above exited 0 in both profiles, including
+both Ruff checks. Lightweight pytest had 126 passed and 37 skipped. Full
+CPU pytest had 279 passed and zero skipped. Day 6 targeted pytest had 54
+passed and zero skipped. The local XML gate, all seven offline demos,
+the localhost and Streamlit integration tests, and the Chromium loopback
+smoke exited 0. Existing browser captures and sample exports are unchanged.
