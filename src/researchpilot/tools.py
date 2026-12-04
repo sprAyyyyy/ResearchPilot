@@ -109,6 +109,7 @@ class SearchArguments:
 
     def __post_init__(self) -> None:
         validate_text(self.query, "Query", 250)
+        self.query.encode("utf-8")
         validate_filters(self.year_from, self.year_to, self.limit)
 
 

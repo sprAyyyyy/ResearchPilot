@@ -53,6 +53,9 @@ jobs:
               "test_persistence_and_idempotent_ingestion",
               "test_stdio_startup_discovery_and_papers",
               "test_agent_uses_mcp_with_request_bounds",
+              "test_raw_protocol_rejections_and_legacy_connection",
+              "test_request_timeout_sends_cancel_and_reaps_child",
+              "test_cancellation_reaps_child_and_propagates",
               "test_actual_sentence_transformers_encode_with_generated_local_weights",
           }
           missing = required - cases.keys()

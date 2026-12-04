@@ -494,7 +494,7 @@ synthetic evidence spans from seven documents and seven chunks using the
 token-hash embedder. Day 4 completed with three fake model calls and two
 MCP tool calls, returning `Synthetic record fixture-2 (2024).` GitHub Actions
 now installs MCP in the complete CPU profile and requires zero skips.
-Hosted execution of the branch awaits an authorized push.
+The pre-submission rerun preserved those counts and exit codes.
 
 ### Observed protocol trace
 
@@ -505,16 +505,16 @@ restart for each connection.
 
 | Process | ID | Wire method | Approved tool | Status | ms |
 |---|---:|---|---|---|---:|
-| Fixture | 1 | `server/discover` | | OK | 601.54 |
-| Fixture | 2 | `tools/list` | | OK | 1.41 |
-| Fixture | 3 | `tools/call` | `search_papers` | OK, 2 synthetic records | 2.11 |
-| Fixture | 4 | `tools/call` | `get_paper` | OK, `fixture-1` | 1.61 |
-| Negative probe | 3 | `tools/call` | | Unknown tool rejected | 1.64 |
-| Negative probe | 4 | `tools/call` | `search_papers` | Malformed arguments rejected | 1.09 |
-| Negative probe | 5 | `tools/call` | `get_paper` | Missing fixture returned tool error | 1.02 |
-| Academic preflight | 1 | `server/discover` | | Connection closed, no key forwarded | 625.70 |
+| Fixture | 1 | `server/discover` | | OK | 560.74 |
+| Fixture | 2 | `tools/list` | | OK | 1.62 |
+| Fixture | 3 | `tools/call` | `search_papers` | OK, 2 synthetic records | 1.93 |
+| Fixture | 4 | `tools/call` | `get_paper` | OK, `fixture-1` | 1.57 |
+| Negative probe | 3 | `tools/call` | | Unknown tool rejected | 1.71 |
+| Negative probe | 4 | `tools/call` | `search_papers` | Malformed arguments rejected | 1.05 |
+| Negative probe | 5 | `tools/call` | `get_paper` | Missing fixture returned tool error | 1.47 |
+| Academic preflight | 1 | `server/discover` | | Connection closed, no key forwarded | 702.47 |
 
-Fixture and negative-probe stdio contexts closed after 893.65 ms and 626.36 ms
+Fixture and negative-probe stdio contexts closed after 739.14 ms and 649.58 ms
 respectively. Subprocess tests independently asserted process return codes and
 stream cleanup, including after external cancellation and an unexpected
 server exit. A mock backend confirmed the quota check and successful cache
@@ -522,9 +522,40 @@ reuse with actual stdio framing. No real model or OpenAlex requests ran.
 The agent demo exercises the existing function-call loop with `FakeModel`.
 No external MCP host was connected.
 
+### Pre-submission review
+
+The review compared the branch history and lock with the verified baseline.
+It found no baseline package version changes or removals. Both MCP packages
+report MIT in their installed license files and require Python 3.10 or later
+in their PyPI metadata. The checked-in SDK versions were tested together
+under Python 3.12.14.
+
+Run the following to reproduce the legacy and cancellation evidence against
+real child processes. The suite exited 0 with 19 passing cases.
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp pytest -q -s tests/test_day04.py
+```
+
+In the explicit legacy run, `initialize` ID 1 negotiated `2025-11-25`
+(524.37 ms), followed by an SDK-queued `notifications/initialized` and a
+successful `tools/list` ID 2 (1.63 ms). The request timeout run queued
+`notifications/cancelled` for `tools/call` ID 3 at 300.90 ms. The child
+observed handler cancellation while the stdio connection was still open.
+The adapter reported a local timeout at 301.16 ms. External task cancellation
+also queued a cancellation for ID 3, propagated Python cancellation and
+closed the stdio context. Tests independently verified child return codes
+and pipe closure after normal exit, startup timeout, request timeout,
+external cancellation, and unexpected exit.
+
+Methods and response statuses come from SDK stdio stream observations.
+A queued notification is an outgoing SDK stream observation. The timeout
+test separately confirms its effect in the child. `connect`, `invoke`,
+`stdio context_closed`, and model and registry traces are application events.
+
 ### Owner review
 
-Proposed pull request **Day 4 — Read-only MCP server and agent client integration**.
+Pull request title **Day 4 — Read-only MCP server and agent client integration**.
 Base `main`, head `day/04-mcp-integration`. The change adds the optional SDK,
 a subprocess client and server, typed contract validation, an offline protocol
 and fake-agent demo, and a complete CPU CI gate. Review [the architecture](ARCHITECTURE.md)

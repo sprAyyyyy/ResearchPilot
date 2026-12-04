@@ -180,7 +180,11 @@ provider endpoints and disables environment-derived HTTP configuration.
 The server permits one provider operation at a time, applies an eight-second
 tool deadline, uses zero HTTP retries, and reuses the existing free-tier
 quota check for searches. Traces contain no arguments, abstracts, URLs,
-server-provided messages or raw payloads.
+server-provided messages or raw payloads. Query validation rejects lone
+Unicode surrogate code points before dispatching to a UTF-8 transport.
+The timeout integration test observes handler cancellation in the child
+before the host closes stdio. Cancellation requested, application timeout
+and observed child exit are distinct events.
 
 The process boundary assumes a trusted interpreter, installed package and
 local user. It is not an OS sandbox, and SDK stdio framing parses JSON before

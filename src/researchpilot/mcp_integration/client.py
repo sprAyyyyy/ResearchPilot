@@ -52,8 +52,16 @@ class _Trace:
             name = (message.params or {}).get("name")
             tool = name if isinstance(name, str) and name in APPROVED else None
             self.pending[message.id] = (message.method, tool, monotonic())
-        elif isinstance(message, types.JSONRPCNotification) and message.method == "notifications/cancelled":
-            self.finish((message.params or {}).get("requestId"), "cancelled")
+
+    def notification_written(self, message) -> None:
+        if not isinstance(message, types.JSONRPCNotification):
+            return
+        if message.method == "notifications/initialized":
+            self.add(message.method, "queued")
+        elif message.method == "notifications/cancelled":
+            request_id = (message.params or {}).get("requestId")
+            self.finish(request_id, "cancel_requested")
+            self.add(message.method, "queued", request_id=request_id if type(request_id) is int else None)
 
     def received(self, message) -> None:
         if isinstance(message, types.JSONRPCError):
@@ -66,11 +74,12 @@ class _Trace:
             method, tool, start = entry
             self.add(method, status, start, tool, request_id if type(request_id) is int else None)
 
-    def add(self, method: str, status: str, start: float, tool=None, request_id=None) -> None:
+    def add(self, method: str, status: str, start: float | None = None, tool=None, request_id=None) -> None:
         # Bounded trace; keep a window of recent operations in long-running hosts.
         if len(self.events) >= 128:
             del self.events[0]
-        self.events.append(ProtocolEvent(method, tool, request_id, status, round((monotonic() - start) * 1000, 2)))
+        elapsed = round((monotonic() - start) * 1000, 2) if start is not None else 0.0
+        self.events.append(ProtocolEvent(method, tool, request_id, status, elapsed))
 
 
 class _TracedWriter:
@@ -81,6 +90,7 @@ class _TracedWriter:
     async def send(self, item) -> None:
         self.trace.sent(item.message)
         await self.stream.send(item)
+        self.trace.notification_written(item.message)
 
     async def aclose(self) -> None:
         await self.stream.aclose()
@@ -240,7 +250,7 @@ class MCPAcademicProvider:
                 # Session API avoids auto-relisting and executing against a changed schema.
                 result = await self._client.session.call_tool(name, arguments)
         except asyncio.CancelledError:
-            self._trace.add("tools/call", "cancelled_locally", started, name)
+            self._trace.add("invoke", "cancelled_locally", started, name)
             raise
         except Exception as exc:
             code = _error_code(exc, "protocol_error")

@@ -49,6 +49,14 @@ The default fixture mode emits source `synthetic_fixture` with canonical `fixtur
 
 The first child reports only the `tools` capability. Request **1** completed `server/discover`, **2** completed `tools/list`, **3** called `search_papers` and returned two synthetic records, and **4** called `get_paper` and returned `fixture-1`. The client closed the stdio context. In the negative probe child, request **3** produced `unknown_tool`, **4** produced `invalid_arguments`, and **5** produced `tool_failure` for an unknown fixture ID. Each was an MCP tool error. Starting an academic peer without forwarding a key closed its connection during `server/discover`. The demo logs request IDs, methods, approved tool names, status and elapsed time. The agent demo narrows the search to one record from 2023 onward and makes two approved tool calls before producing a final response after three model calls.
 
+Use `pytest -q -s tests/test_day04.py` with the MCP extra to inspect the
+legacy handshake and timeout trace. `initialize` is a request with its own
+ID. `notifications/initialized` is queued without a request ID.
+`notifications/cancelled` carries the original call ID in its parameters.
+A notification queued by the SDK and an application timeout are recorded
+separately. The timeout test keeps the connection open until the child
+confirms that its handler actually stopped.
+
 ## Debug example
 
 During implementation, the initial trace wrapper tried to read `SessionMessage.message.root`. The installed v2 SDK hands the stream the concrete `JSONRPCRequest`, so the first discovery failed with an `AttributeError` wrapped by SDK task groups. Reading `SessionMessage.message` directly fixed discovery. A second failure exposed an exception-group boundary during schema rejection. Closing the SDK stack without passing the application's validation exception into it preserved the local `incompatible_tools` error. The subprocess tests now exercise both input and output schema rejection and assert child cleanup.

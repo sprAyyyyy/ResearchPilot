@@ -67,6 +67,8 @@ def test_stdio_startup_discovery_and_papers(processes, monkeypatch):
             before = provider.trace
             with pytest.raises(MCPClientError, match="^unknown_tool$"):
                 await provider._invoke("parent-only-marker", {})
+            with pytest.raises(MCPClientError, match="^invalid_arguments$"):
+                await provider.search_papers("\ud800")
             assert provider.trace == before
             if sys.platform == "linux":
                 environment = Path(f"/proc/{processes[0].pid}/environ").read_bytes()
@@ -82,10 +84,15 @@ def test_stdio_startup_discovery_and_papers(processes, monkeypatch):
     asyncio.run(run())
 
 
+def _record_trace(events):
+    for event in events:
+        print(json.dumps(asdict(event)))
+
+
 def test_raw_protocol_rejections_and_legacy_connection(processes, capsys):
     async def run():
-        server = StdioServerParameters(command=sys.executable, args=["-I", "-m", adapter._MODULE])
-        async with Client(server, mode="legacy", read_timeout_seconds=5) as client:
+        trace = adapter._Trace()
+        async with Client(adapter._transport("synthetic", trace), mode="legacy", read_timeout_seconds=5) as client:
             assert client.protocol_version == "2025-11-25"
             await client.list_tools()
             cases = [
@@ -107,9 +114,15 @@ def test_raw_protocol_rejections_and_legacy_connection(processes, capsys):
             with pytest.raises(MCPError) as error:
                 await client.list_resources()
             assert error.value.code == -32601
+        assert [(event.method, event.status) for event in trace.events[:3]] == [
+            ("initialize", "ok"), ("notifications/initialized", "queued"), ("tools/list", "ok"),
+        ]
+        return trace.events
 
-    asyncio.run(run())
+    events = asyncio.run(run())
     assert "private-argument-marker" not in str(capsys.readouterr())
+    print("Legacy protocol 2025-11-25")
+    _record_trace(events)
 
 
 _PEER = """
@@ -138,7 +151,9 @@ async def list_tools(ctx, params):
     if scenario == "schema":
         reply.tools[0].input_schema["additionalProperties"] = True
     if scenario == "output_schema":
-        reply.tools[0].output_schema = {"$ref": "https://invalid.example/schema"}
+        reply.tools[0].output_schema["$defs"]["Paper"]["properties"]["title"] = {
+            "$ref": "https://invalid.example/schema",
+        }
     return reply
 
 async def call_tool(ctx, params):
@@ -148,7 +163,12 @@ async def call_tool(ctx, params):
         if scenario == "exit":
             print("private-argument-marker", file=sys.stderr, flush=True)
             os._exit(17)
-        await asyncio.sleep(30)
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            with open(started, "w") as marker:
+                marker.write("cancelled")
+            raise
     if scenario == "protocol":
         raise MCPError(code=-32603, message="private-argument-marker")
     result = await call_handler.handler(ctx, params)
@@ -253,8 +273,11 @@ def test_request_timeout_sends_cancel_and_reaps_child(test_peer):
         async with provider.connect():
             with pytest.raises(MCPClientError, match="^timeout$"):
                 await provider.search_papers("retrieval")
-        assert started.exists()
-        assert any(ev.status == "cancelled" and ev.request_id == 3 for ev in provider.trace)
+            async with asyncio.timeout(3):
+                while not started.exists() or started.read_text() != "cancelled":
+                    await asyncio.sleep(0.01)
+        assert any(ev.method == "notifications/cancelled" and ev.request_id == 3 for ev in provider.trace)
+        _record_trace(provider.trace)
 
     asyncio.run(run())
 
@@ -291,6 +314,7 @@ def test_cancellation_reaps_child_and_propagates(test_peer):
             await task
         assert any(ev.status == "cancelled_locally" for ev in provider.trace)
         assert provider.trace[-1].status == "context_closed"
+        _record_trace(provider.trace)
 
     asyncio.run(run())
 
@@ -306,6 +330,12 @@ def test_agent_uses_mcp_with_request_bounds(processes):
             assert result.answer == "Synthetic record fixture-2 (2024)."
             out_of_scope = await model.tool_registry.execute(ToolCall("x", GET, '{"paper_id":"fixture-1"}'), request)
             assert out_of_scope.error == "tool_failure" and not out_of_scope.papers
+
+            before = provider.trace
+            invalid = await model.tool_registry.execute(
+                ToolCall("bad-text", SEARCH, r'{"query":"\uD800","limit":1}'), request,
+            )
+            assert invalid.error == "invalid_arguments" and provider.trace == before
 
             capped = await run_agent(request, model, load_settings({"MAX_TOOL_CALLS": "1"}))
             assert (capped.status, capped.model_calls, capped.tool_calls) == ("tool_limit", 2, 1)

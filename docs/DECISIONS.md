@@ -66,3 +66,12 @@
   synthetic identifiers and labels by default. Keep the Day 3 index out of
   the subprocess boundary. Canonical OpenAlex entity links avoid forwarding
   arbitrary provider landing links over MCP.
+
+- D025. Pre-submission lock comparison found 14 new package names, no
+  removals, no version changes for existing names and no new registries.
+  New entries are the SDK pair and its HTTPX2, ASGI, auth, cryptography,
+  trust-store and platform dependencies from PyPI. The existing PyTorch CPU
+  registry and editable application source are unchanged. Both SDK package
+  distributions include MIT license text and declare Python 3.10 or later.
+  [mcp on PyPI](https://pypi.org/project/mcp/2.3.0/) ·
+  [mcp-types on PyPI](https://pypi.org/project/mcp-types/2.3.0/)
