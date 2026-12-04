@@ -1,7 +1,7 @@
 """Local MCP schemas and validation. Remote descriptions never reach the model."""
 
 import json
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime
 from typing import Literal
 
@@ -38,11 +38,18 @@ def registry_for(
     return ToolRegistry(fixture_search=None, academic=provider, paper_mode=mode, evidence=evidence)
 
 
+_FIXTURE_ABSTRACTS = {
+    "fixture-1": "In this fictional trial, the sparse setup ranked the target item first.",
+    "fixture-2": "In this fictional trial, the dense setup ranked the target item second.",
+}
+
+
 class FixtureProvider:
     async def search_papers(
         self, query: str, year_from: int | None = None, year_to: int | None = None, limit: int = 5,
     ) -> tuple[Paper, ...]:
-        return await search_fixture_papers(SearchArguments(query, limit, year_from, year_to))
+        papers = await search_fixture_papers(SearchArguments(query, limit, year_from, year_to))
+        return tuple(replace(paper, abstract=_FIXTURE_ABSTRACTS.get(paper.paper_id)) for paper in papers)
 
     async def get_paper(self, paper_id: str) -> Paper:
         validate_paper_id(paper_id, "synthetic")

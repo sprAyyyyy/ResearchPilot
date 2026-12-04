@@ -589,3 +589,72 @@ two full profiles and four offline demos.
 The review-fix rerun exited 0 in both locked profiles and both Ruff runs.
 Lightweight pytest reported 126 passed and 35 skipped. Full CPU/RAG/semantic/MCP
 pytest reported 182 passed with zero skips. All four offline demos exited 0.
+
+## Day 5 bounded LangGraph workflow, 2026-12-04
+
+Verified remote `main` and the new branch base at
+`f3429dbc49c4c8036c2a444c77c7fcf55d8f13b4`. Before editing, locked lightweight
+pytest exited 0 with 126 passed and 35 skipped. The complete Day 4 profile
+exited 0 with 182 passed and no skips.
+
+### Verification
+
+Python 3.12.14 resolved LangGraph 1.2.25 alongside MCP 2.3.0, Chroma 1.5.9,
+Pydantic 2.14.4 and Torch 2.10.0+cpu. Full install added 16 locked packages
+and preserved every baseline version. The official guide URL returned HTTP
+403 from the development environment. The package metadata, installed source
+and upstream StateGraph source established compatibility, and the full tests
+executed the package successfully.
+
+```sh
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+uv sync --locked
+uv run --locked --offline ruff check .
+uv run --locked --offline pytest -q
+
+uv sync --locked --extra rag --extra semantic --extra mcp --extra graph
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph ruff check .
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph pytest -q --junitxml=/tmp/graph-tests.xml
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph pytest -q tests/test_day05.py
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph python -m researchpilot.cli
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph python -m researchpilot.rag_demo
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph python -m researchpilot.mcp_integration.demo
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph python -m researchpilot.mcp_integration.demo --agent
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph python -m researchpilot.research_demo normal
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph python -m researchpilot.research_demo research
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph python -m researchpilot.research_demo partial
+```
+
+All commands exited 0. Lightweight pytest reported 126 passed and 36 skipped.
+Full pytest reported 212 passed and no skips. The graph suite had 30 passed.
+The GitHub Actions XML gate ran locally and exited 0. It retains the Day 3
+and Day 4 integration checks and requires the real stdio plus Chroma graph
+test. The workflow requires a push for hosted execution. No external
+academic or paid model calls and no pretrained weights were used.
+
+### Observed offline workflow
+
+| Scenario | Verifier trace | Model calls | Tool calls | Additional searches | Report |
+|---|---|---:|---:|---:|---|
+| normal | sufficient | 3 | 2 | 0 | complete, q1 and q2 covered |
+| research | research_again, sufficient | 6 | 4 | 1 | complete, q1 and q2 covered |
+| partial | research_again, research_again, search_limit | 7 | 4 | 2 | partial, q2 missing |
+
+The research run selected remote `search_papers` and local
+`retrieve_evidence` twice, first for sparse and then for dense. The partial
+run issued one retrieval and three searches. Its verified source was
+`fixture-1`, evidence
+`evidence:ae98957cafa4b64259d538c8f948d3452294dc61c6af9008c8b176bb7cd90ec3`.
+The complete reports also included `fixture-2`, evidence
+`evidence:0ffd27e959f28b1a6c18e4028c6d10612021a25fdf75653300fb7f17a519ee4e`.
+All findings used explicitly scripted semantic assessment over original
+synthetic abstracts. The separate source checks establish excerpt integrity.
+
+### Review scope
+
+Proposed pull request **Day 5 — Bounded LangGraph research workflow and verified reporting**.
+Base `main`, head `day/05-langgraph-workflow`. Reproduce a demo and explain
+the distinction between an absolute attempt budget and a graph recursion
+limit before approving the next day.
+[Graph diagram and exercise](learning/day-05.md) · [Runtime boundaries](ARCHITECTURE.md#day-5-bounded-research-workflow)

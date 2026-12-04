@@ -197,3 +197,28 @@ require separate evaluation. Quota preflight cannot reserve spending across
 other processes sharing a key. Linux CPU tests exercise shutdown and mock
 academic mode. External hosts, real OpenAlex requests and other platforms
 were outside Day 4 verification.
+
+## Day 5 bounded research workflow
+
+`research_graph.build_graph` compiles the planner, investigator, tool
+execution, verifier and report composer. The investigator loops through
+the tool node for observations. The verifier routes evidence gaps back
+to the investigator while the shared budget permits. The composer
+revalidates the current evidence manifest when the graph terminates.
+[Executed node diagram](learning/day-05.md#executed-graph)
+
+Each run starts with empty state and a fresh attempt ledger. The graph
+admits at most 20 unique candidate identities, deduplicates DOI aliases
+and selects at most eight eligible abstracts or the request limit.
+Only these selected IDs can reach local retrieval. Canonical paper
+tools use the existing host registry when MCP is connected.
+Evidence ingestion is host-owned and absent from the model tool schemas.
+Normalized disputes and unsupported claims remain visible in the report.
+
+The deadline encompasses graph execution and its awaiting of tools.
+A native indexing worker can finish an operation already in progress
+after the deadline or cancellation. The graph discards that operation's
+result. The surrounding MCP connection context owns process cleanup.
+A hard stop omits the evidence ledger when current spans cannot be
+revalidated. A caller that reuses the store must honor its single owning
+process constraint. Day 5 has no durable graph checkpoints.

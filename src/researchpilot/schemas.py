@@ -88,4 +88,10 @@ class ModelReply:
     calls: tuple[ToolCall, ...] = ()
 
 
-Message = ResearchRequest | ModelReply | ToolResult
+@dataclass(frozen=True, slots=True)
+class InvestigationContext:
+    objectives: tuple[tuple[str, str], ...]
+    missing_subquestions: tuple[str, ...]
+
+
+Message = ResearchRequest | InvestigationContext | ModelReply | ToolResult

@@ -1,0 +1,477 @@
+"""Bounded LangGraph orchestration for paper tools and local evidence."""
+
+import asyncio
+from contextlib import aclosing
+from dataclasses import dataclass, replace
+from time import monotonic
+from typing import Literal, Protocol, TypedDict
+
+from langgraph.errors import GraphRecursionError
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langsmith import tracing_context
+
+from .academic import normalize_doi
+from .agent import RunBudget
+from .config import Settings
+from .documents import ingest_abstract
+from .providers import ModelProvider
+from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
+from .retrieval import ChromaEvidenceStore, Evidence, RetrievalResult, evidence_in_scope
+from .schemas import InvestigationContext, Message, Paper, ResearchRequest, ToolCall, ToolResult, validate_text
+from .tools import RETRIEVE_NAME, SEARCH_NAME, SearchArguments, ToolRegistry, parse_evidence_arguments, parse_search_arguments
+
+MAX_CANDIDATES = 20
+MAX_SELECTED = 8
+MAX_RESEARCH_ROUNDS = 2
+MAX_ASSESSMENTS = 20
+
+
+class Planner(Protocol):
+    uses_model: bool
+
+    async def plan(self, request: ResearchRequest) -> tuple[str, ...]: ...
+
+
+class Assessor(Protocol):
+    uses_model: bool
+    source: AssessmentSource
+
+    async def assess(
+        self, plan: tuple[Subquestion, ...], answer: str, evidence: tuple[Evidence, ...],
+    ) -> tuple[Claim, ...]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TraceEvent:
+    node: str
+    status: str
+    usage: Usage
+    elapsed_ms: float
+    tool: str | None = None
+    evidence_ids: tuple[str, ...] = ()
+
+
+class ResearchState(TypedDict):
+    request: ResearchRequest
+    plan: tuple[Subquestion, ...]
+    messages: tuple[Message, ...]
+    proposals: tuple[ToolCall, ...]
+    pending: tuple[ToolCall, ...]
+    observations: tuple[ToolResult, ...]
+    search_history: tuple[SearchArguments, ...]
+    candidates: tuple[Paper, ...]
+    selected: tuple[str, ...]
+    evidence: tuple[Evidence, ...]
+    claims: tuple[Claim, ...]
+    missing: tuple[str, ...]
+    answer: str
+    usage: Usage
+    deadline: float
+    termination: Termination | None
+    errors: tuple[str, ...]
+    trace: tuple[TraceEvent, ...]
+    report: ResearchReport | None
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchRun:
+    report: ResearchReport
+    trace: tuple[TraceEvent, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Dependencies:
+    model: ModelProvider
+    planner: Planner
+    assessor: Assessor
+    registry: ToolRegistry
+    store: ChromaEvidenceStore
+
+
+@dataclass(slots=True)
+class _Context:
+    dependencies: Dependencies
+    budget: RunBudget
+
+    @property
+    def usage(self) -> Usage:
+        budget = self.budget
+        return Usage(budget.model_calls, budget.tool_calls, budget.search_rounds)
+
+
+def _record(state, context, node, status, started, *, tool=None, ids=(), **updates):
+    usage = context.usage
+    event = TraceEvent(node, status, usage, round((monotonic() - started) * 1000, 2), tool, ids)
+    return {"usage": usage, "trace": (*state["trace"], event), **updates}
+
+
+def _stop(state, context, node, reason: Termination, started):
+    return _record(state, context, node, reason, started, termination=reason, errors=(*state["errors"], reason))
+
+
+async def planner(state: ResearchState, runtime: Runtime[_Context]):
+    context = runtime.context
+    started = monotonic()
+    adapter = context.dependencies.planner
+    if adapter.uses_model and not context.budget.take_model():
+        return _stop(state, context, "planner", "model_limit", started)
+    try:
+        objectives = await adapter.plan(state["request"])
+    except Exception:
+        return _stop(state, context, "planner", "provider_error", started)
+    try:
+        if not isinstance(objectives, tuple) or not 2 <= len(objectives) <= 4:
+            raise ValueError("Expected two to four objectives")
+        for text in objectives:
+            validate_text(text, "Objective", 400)
+            text.encode()
+        if len({text.strip().casefold() for text in objectives}) != len(objectives):
+            raise ValueError("Duplicate objectives")
+    except ValueError:
+        return _stop(state, context, "planner", "invalid_plan", started)
+    plan = tuple(Subquestion(f"q{index}", text.strip()) for index, text in enumerate(objectives, 1))
+    missing = tuple(item.id for item in plan)
+    prompt = InvestigationContext(tuple((item.id, item.objective) for item in plan), missing)
+    return _record(
+        state, context, "planner", "planned", started,
+        plan=plan, missing=missing, messages=(state["request"], prompt),
+    )
+
+
+async def investigator(state: ResearchState, runtime: Runtime[_Context]):
+    context = runtime.context
+    started = monotonic()
+    if not context.budget.take_model():
+        return _stop(state, context, "investigator", "model_limit", started)
+    try:
+        reply = await context.dependencies.model.complete(state["messages"])
+        if reply.calls:
+            # Bound retained proposals even if an adapter returns an arbitrarily large batch.
+            remaining = context.budget.settings.max_tool_calls - context.budget.tool_calls
+            if remaining <= 0:
+                return _stop(state, context, "investigator", "tool_limit", started)
+            calls = reply.calls[:remaining + 1]
+            if not context.budget.accept_calls(calls):
+                for _ in calls[:remaining]:
+                    context.budget.take_tool()
+                return _stop(state, context, "investigator", "duplicate_call_id", started)
+            return _record(
+                state, context, "investigator", "proposed", started,
+                pending=calls, proposals=(*state["proposals"], *calls),
+                messages=(*state["messages"], replace(reply, calls=calls)),
+            )
+        validate_text(reply.answer, "Investigator draft", 12_000)
+        reply.answer.encode()
+    except Exception:
+        return _stop(state, context, "investigator", "provider_error", started)
+    return _record(state, context, "investigator", "draft", started, answer=reply.answer)
+
+
+def _in_scope(request: ResearchRequest, record: Paper | Evidence) -> bool:
+    return evidence_in_scope(record.year, record.is_retracted, request.year_from, request.year_to)
+
+
+def _stage_papers(
+    state: ResearchState, store: ChromaEvidenceStore, papers: tuple[Paper, ...], search: SearchArguments | None,
+):
+    candidates = {paper.paper_id: paper for paper in state["candidates"]}
+    selected = dict.fromkeys(state["selected"])
+    observed = {}
+    sources = {item.evidence_id: item for item in state["evidence"]}
+    request = state["request"]
+    for paper in papers:
+        if search is not None and len(observed) >= search.limit:
+            break
+        try:
+            source = ingest_abstract(paper, store.corpus)
+        except (TypeError, ValueError):
+            continue
+        known = candidates.get(paper.paper_id)
+        if not _in_scope(request, paper):
+            if known is not None:
+                candidates[paper.paper_id] = paper
+                selected.pop(paper.paper_id, None)
+                sources = {key: item for key, item in sources.items() if item.paper_id != paper.paper_id}
+            continue
+        if search is not None and not evidence_in_scope(paper.year, paper.is_retracted, search.year_from, search.year_to):
+            continue
+        doi = normalize_doi(paper.doi)
+        if known is None and (
+            len(candidates) >= MAX_CANDIDATES or (
+                doi is not None and any(normalize_doi(item.doi) == doi for item in candidates.values())
+            )
+        ):
+            continue
+        candidates[paper.paper_id] = observed[paper.paper_id] = paper
+        if known == paper and (paper.paper_id in selected or source is None):
+            continue
+        sources = {key: item for key, item in sources.items() if item.paper_id != paper.paper_id}
+        if source is None:
+            selected.pop(paper.paper_id, None)
+        elif paper.paper_id in selected or len(selected) < min(request.max_papers, MAX_SELECTED):
+            if store.ingest(paper):
+                selected[paper.paper_id] = None
+            else:
+                selected.pop(paper.paper_id, None)
+    return tuple(candidates.values()), tuple(selected), tuple(sources.values()), tuple(observed.values())
+
+
+def _current_evidence(state: ResearchState, store: ChromaEvidenceStore, records: tuple[Evidence, ...]):
+    papers = {paper.paper_id: paper for paper in state["candidates"]}
+    eligible = {}
+    for record in records:
+        paper = papers.get(record.paper_id)
+        if record.paper_id not in state["selected"] or paper is None or not _in_scope(state["request"], record):
+            continue
+        source = ingest_abstract(paper, store.corpus)
+        if (
+            source is not None and record.document_id == source.document_id
+            and record.source_sha256 == source.content_sha256
+            and (record.year, record.is_retracted, record.corpus, record.provider, record.access_level,
+                 record.doi, record.source_url, record.retrieved_at, record.license) ==
+            (source.year, source.is_retracted, source.corpus, source.provider, source.access_level,
+             source.doi, source.source_url, source.retrieved_at, source.license)
+            and store.validate_evidence(record)
+        ):
+            eligible.setdefault(record.evidence_id, record)
+    return tuple(eligible.values())
+
+
+async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
+    context = runtime.context
+    deps = context.dependencies
+    started = monotonic()
+    if not context.budget.take_tool():
+        return _stop(state, context, "tool_execution", "tool_limit", started)
+    call, *remaining = state["pending"]
+    request = state["request"]
+    name = call.name if call.name in deps.registry else "unrecognized_tool"
+    result = None
+    history = state["search_history"]
+    search = None
+    if name == RETRIEVE_NAME:
+        try:
+            args = parse_evidence_arguments(call.arguments, request, deps.store.corpus)
+            if not set(args.paper_ids).issubset(state["selected"]):
+                raise ValueError("Unselected source")
+        except (ValueError, TypeError, RecursionError):
+            result = ToolResult(call.call_id, error="invalid_arguments")
+    if name in (SEARCH_NAME, "search_papers"):
+        try:
+            search = parse_search_arguments(call.arguments, request)
+            history = (*history, search)
+        except (ValueError, TypeError, RecursionError):
+            result = ToolResult(call.call_id, error="invalid_arguments")
+    if result is None:
+        result = await deps.registry.execute(call, request)
+    updates = {}
+    verified = ()
+    try:
+        if result.papers:
+            candidates, selected, evidence, observed = await asyncio.to_thread(
+                _stage_papers, state, deps.store, result.papers, search,
+            )
+            updates = {"candidates": candidates, "selected": selected, "evidence": evidence}
+            result = replace(result, papers=observed)
+        if result.retrieval is not None:
+            verified = await asyncio.to_thread(_current_evidence, state, deps.store, result.retrieval.evidence)
+            if len(verified) != len(result.retrieval.evidence):
+                result = ToolResult(call.call_id, error="tool_failure")
+                verified = ()
+            else:
+                result = replace(result, retrieval=RetrievalResult(deps.store.corpus, verified))
+                by_id = {item.evidence_id: item for item in (*state["evidence"], *verified)}
+                updates["evidence"] = tuple(by_id.values())
+    except Exception:
+        result = ToolResult(call.call_id, error="tool_failure")
+    return _record(
+        state, context, "tool_execution", result.error or "ok", started,
+        tool=name, ids=tuple(item.evidence_id for item in verified),
+        pending=tuple(remaining), search_history=history,
+        observations=(*state["observations"], result), messages=(*state["messages"], result),
+        errors=(*state["errors"], result.error) if result.error else state["errors"], **updates,
+    )
+
+
+def _reconcile(plan, claims, ledger):
+    subjects = {item.id for item in plan}
+    allowed = {item.evidence_id for item in ledger}
+    reconciled = {}
+    for claim in claims:
+        if not isinstance(claim, Claim) or claim.subquestion_id not in subjects or claim.assessment not in (
+            "supported", "insufficient", "conflicting",
+        ):
+            raise ValueError("Invalid assessment")
+        validate_text(claim.text, "Claim", 2000)
+        claim.text.encode()
+        if not isinstance(claim.evidence_ids, tuple) or len(claim.evidence_ids) > 20 or any(
+            not isinstance(identifier, str) for identifier in claim.evidence_ids
+        ):
+            raise ValueError("Invalid evidence association")
+        ids = tuple(dict.fromkeys(identifier for identifier in claim.evidence_ids if identifier in allowed))
+        status = claim.assessment
+        if status == "supported" and (not ids or not set(claim.evidence_ids).issubset(allowed)):
+            status = "insufficient"
+        reconciled[claim.subquestion_id, claim.text] = replace(claim, assessment=status, evidence_ids=ids)
+    return tuple(reconciled.values())
+
+
+def _missing(plan, claims):
+    supported = {item.subquestion_id for item in claims if item.assessment == "supported"}
+    conflicts = {item.subquestion_id for item in claims if item.assessment == "conflicting"}
+    return tuple(item.id for item in plan if item.id not in supported or item.id in conflicts)
+
+
+async def verifier(state: ResearchState, runtime: Runtime[_Context]):
+    context = runtime.context
+    started = monotonic()
+    assessor = context.dependencies.assessor
+    budget = context.budget
+    if assessor.uses_model and not budget.take_model():
+        return _stop(state, context, "verifier", "model_limit", started)
+    try:
+        ledger = await asyncio.to_thread(_current_evidence, state, context.dependencies.store, state["evidence"])
+        claims = await assessor.assess(state["plan"], state["answer"], ledger)
+    except Exception:
+        return _stop(state, context, "verifier", "provider_error", started)
+    try:
+        if not isinstance(claims, tuple) or len(claims) > MAX_ASSESSMENTS:
+            raise ValueError("Invalid assessment batch")
+        findings = _reconcile(state["plan"], (*state["claims"], *claims), ledger)
+    except (ValueError, TypeError):
+        return _stop(state, context, "verifier", "invalid_assessment", started)
+    missing = _missing(state["plan"], findings)
+    updates = {"evidence": ledger, "claims": findings, "missing": missing}
+    if not missing:
+        return _record(state, context, "verifier", "sufficient", started, termination="sufficient", **updates)
+    if budget.model_calls >= budget.settings.max_model_calls:
+        reason = "model_limit"
+    elif budget.tool_calls >= budget.settings.max_tool_calls:
+        reason = "tool_limit"
+    elif budget.search_rounds >= min(MAX_RESEARCH_ROUNDS, budget.settings.max_research_retries):
+        reason = "search_limit"
+    else:
+        budget.search_rounds += 1
+        prompt = InvestigationContext(tuple((item.id, item.objective) for item in state["plan"]), missing)
+        return _record(
+            state, context, "verifier", "research_again", started,
+            messages=(*state["messages"], prompt), **updates,
+        )
+    return _record(state, context, "verifier", reason, started, termination=reason, **updates)
+
+
+def _compose(
+    state: ResearchState, ledger: tuple[Evidence, ...], usage: Usage,
+    reason: Termination, assessment_source: AssessmentSource,
+) -> ResearchReport:
+    claims = _reconcile(state["plan"], state["claims"], ledger)
+    missing = _missing(state["plan"], claims)
+    if reason == "sufficient" and missing:
+        reason = "invalid_assessment"
+    cited = {item.paper_id for item in ledger}
+    references = tuple(
+        Reference(paper.paper_id, paper.title, paper.year, paper.doi, paper.source_url, paper.access_level)
+        for paper in state["candidates"] if paper.paper_id in cited
+    )
+    status = "complete" if reason == "sufficient" else "partial" if ledger or reason in (
+        "search_limit", "model_limit", "tool_limit",
+    ) else "failed"
+    limitations = ["Evidence is restricted to abstracts or labeled synthetic fixtures.",
+                   "Source integrity does not establish semantic claim support."]
+    if missing:
+        limitations.append("Some objectives have insufficient or conflicting evidence.")
+    if state["errors"]:
+        limitations.append("One or more workflow operations returned errors.")
+    return ResearchReport(
+        state["request"].question, status, state["plan"], claims, assessment_source, ledger, references, missing,
+        tuple(limitations), state["search_history"], usage, reason,
+    )
+
+
+async def report_composer(state: ResearchState, runtime: Runtime[_Context]):
+    context = runtime.context
+    started = monotonic()
+    try:
+        ledger = await asyncio.to_thread(_current_evidence, state, context.dependencies.store, state["evidence"])
+    except Exception:
+        ledger = ()
+        reason = "provider_error"
+    else:
+        reason = state["termination"] or "provider_error"
+    report = _compose(state, ledger, context.usage, reason, context.dependencies.assessor.source)
+    return _record(
+        state, context, "report_composer", report.status, started, report=report,
+        termination=report.termination, missing=report.missing_subquestions,
+    )
+
+
+def _after_planner(state: ResearchState) -> Literal["investigator", "report_composer"]:
+    return "report_composer" if state["termination"] else "investigator"
+
+
+def _after_investigator(state: ResearchState) -> Literal["tool_execution", "verifier", "report_composer"]:
+    if state["termination"]:
+        return "report_composer"
+    return "tool_execution" if state["pending"] else "verifier"
+
+
+def _after_tool(state: ResearchState) -> Literal["tool_execution", "investigator", "report_composer"]:
+    if state["termination"]:
+        return "report_composer"
+    return "tool_execution" if state["pending"] else "investigator"
+
+
+def build_graph():
+    graph = StateGraph(ResearchState, context_schema=_Context)
+    for node in (planner, investigator, tool_execution, verifier, report_composer):
+        graph.add_node(node)
+    graph.add_edge(START, "planner")
+    graph.add_conditional_edges("planner", _after_planner)
+    graph.add_conditional_edges("investigator", _after_investigator)
+    graph.add_conditional_edges("tool_execution", _after_tool)
+    graph.add_conditional_edges("verifier", _after_planner)
+    graph.add_edge("report_composer", END)
+    return graph.compile()
+
+
+async def run_research(
+    request: ResearchRequest, dependencies: Dependencies, settings: Settings, *, recursion_limit: int | None = None,
+) -> ResearchRun:
+    model_registry = getattr(dependencies.model, "tool_registry", dependencies.registry)
+    if model_registry is not dependencies.registry or RETRIEVE_NAME not in dependencies.registry:
+        raise ValueError("The graph requires the host model's paper and local evidence registry")
+    started = monotonic()
+    budget = RunBudget.start(settings)
+    context = _Context(dependencies, budget)
+    state: ResearchState = {
+        "request": request, "plan": (), "messages": (), "proposals": (), "pending": (),
+        "observations": (), "search_history": (), "candidates": (), "selected": (), "evidence": (),
+        "claims": (), "missing": (), "answer": "", "usage": context.usage, "deadline": budget.expires_at,
+        "termination": None, "errors": (), "trace": (), "report": None,
+    }
+    limit = recursion_limit if recursion_limit is not None else (
+        settings.max_model_calls + settings.max_tool_calls + MAX_RESEARCH_ROUNDS + 5
+    )
+    deadline = asyncio.timeout_at(budget.expires_at)
+    try:
+        with tracing_context(enabled=False):
+            async with deadline, aclosing(build_graph().astream(
+                state, {"recursion_limit": limit}, context=context, stream_mode="values",
+            )) as stream:
+                async for snapshot in stream:
+                    state = snapshot
+        if state["report"] is not None:
+            return ResearchRun(state["report"], state["trace"])
+        reason = "provider_error"
+    except TimeoutError:
+        reason = "deadline" if deadline.expired() else "provider_error"
+    except GraphRecursionError:
+        reason = "recursion_limit"
+    except Exception:
+        reason = "provider_error"
+    # A hard stop leaves no time to recheck live evidence. Never return it as current.
+    report = _compose(state, (), context.usage, reason, dependencies.assessor.source)
+    return ResearchRun(report, (*state["trace"], TraceEvent(
+        "workflow", reason, context.usage, round((monotonic() - started) * 1000, 2),
+    )))

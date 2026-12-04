@@ -132,6 +132,17 @@ def _parse_object(raw: str, *, limit: int = 2048) -> dict:
     return fields
 
 
+def parse_evidence_arguments(
+    raw: str, request: ResearchRequest, corpus: Literal["academic", "synthetic"],
+) -> EvidenceArguments:
+    args = EvidenceArguments(**_parse_object(raw, limit=MAX_EVIDENCE_ARGUMENTS))
+    if len(args.paper_ids) > request.max_papers:
+        raise ValueError("Selection exceeds the request paper budget")
+    for paper_id in args.paper_ids:
+        validate_paper_id(paper_id, corpus)
+    return args
+
+
 def parse_search_arguments(raw: str, request: ResearchRequest) -> SearchArguments:
     args = SearchArguments(**_parse_object(raw, limit=MAX_SEARCH_ARGUMENTS))
     return SearchArguments(
@@ -254,12 +265,7 @@ class ToolRegistry:
                 return result
 
             def parse_evidence(raw: str, request: ResearchRequest) -> tuple[EvidenceArguments, ResearchRequest]:
-                args = EvidenceArguments(**_parse_object(raw, limit=MAX_EVIDENCE_ARGUMENTS))
-                if len(args.paper_ids) > request.max_papers:
-                    raise ValueError("Selection exceeds the request paper budget")
-                for paper_id in args.paper_ids:
-                    validate_paper_id(paper_id, corpus)
-                return args, request
+                return parse_evidence_arguments(raw, request, corpus), request
 
             source = "synthetic_fixture" if synthetic else "openalex"
             self._register(_retrieval_spec(synthetic), parse_evidence, retrieve, source)
