@@ -17,7 +17,7 @@ from ..academic import AcademicProvider
 from ..cache import PaperCache
 from ..openalex import OpenAlexProvider
 from ..retrieval import evidence_in_scope
-from ..schemas import SourceIneligible, ToolCall
+from ..schemas import FatalAcademicError, SourceIneligible, ToolCall
 from ..tools import parse_search_arguments
 from .contracts import (
     GET,
@@ -36,15 +36,19 @@ def _error(code: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=code)], is_error=True)
 
 
-def build_server(provider: AcademicProvider, mode: Mode) -> Server:
+def build_server(provider: AcademicProvider, mode: Mode, *, startup_error=None) -> Server:
     registry = registry_for(provider, mode)
     tools = approved_tools(registry)
     provider_lock = asyncio.Lock()
 
     async def list_tools(ctx, params):
+        if startup_error:
+            return types.ListToolsResult(tools=[], meta={"researchpilot/academic_failure": startup_error})
         return types.ListToolsResult(tools=tools)
 
     async def call_tool(ctx, params):
+        if startup_error:
+            return _error(startup_error)
         if params.name not in registry:
             return _error("unknown_tool")
         if provider_lock.locked():
@@ -94,10 +98,19 @@ def build_server(provider: AcademicProvider, mode: Mode) -> Server:
     return Server("ResearchPilot", version="0.0.0", on_list_tools=list_tools, on_call_tool=call_tool)
 
 
-async def serve(provider: AcademicProvider, mode: Mode) -> None:
-    server = build_server(provider, mode)
+async def serve(provider: AcademicProvider, mode: Mode, *, startup_error=None) -> None:
+    server = build_server(provider, mode, startup_error=startup_error)
     async with stdio_server() as (reader, writer):
         await server.run(reader, writer, server.create_initialization_options())
+
+
+async def serve_academic(provider: OpenAlexProvider) -> None:
+    try:
+        await provider.preflight_free_run(max_searches=12)
+    except FatalAcademicError as exc:
+        await serve(provider, "academic", startup_error=exc.code)
+    else:
+        await serve(provider, "academic")
 
 
 async def main(mode: Mode) -> None:
@@ -113,7 +126,7 @@ async def main(mode: Mode) -> None:
             client, api_key=key, cache=cache, retries=0, timeout_seconds=3, deadline_seconds=7,
             refresh_singletons=True,
         )
-        await serve(provider, mode)
+        await serve_academic(provider)
 
 
 if __name__ == "__main__":

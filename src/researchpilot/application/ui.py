@@ -13,6 +13,18 @@ from researchpilot.research_report import ResearchReport
 
 _REPORT = TypeAdapter(ResearchReport)
 _MESSAGES = {
+    "academic_disabled": "Academic execution is disabled by the backend operator.",
+    "academic_model_cache_unavailable": "The pinned local embedding model is unavailable.",
+    "academic_credentials_required": "The backend needs academic and model credentials.",
+    "academic_price_unknown": "The backend needs verified model pricing.",
+    "academic_budget_insufficient": "The approved estimated budget cannot cover this run.",
+    "academic_authorization_invalid": "This submission is outside the operator approval.",
+    "academic_approval_suspended": "The backend approval was suspended after a usage overrun.",
+    "academic_journal_unavailable": "The operator authorization journal is unavailable.",
+    "academic_authorization_changed": "The operator authorization does not match the persisted grant.",
+    "academic_input_bound_unverified": "The provider input token bound has not been verified.",
+    "academic_second_run_approval_required": "The second run requires separate operator approval.",
+    "academic_run_limit": "The approved run limit has been reached.",
     "invalid_research_request": "Check the question, publication years and source limit.",
     "research_capacity_reached": "The API is busy. Try again after the current run completes.",
 }
@@ -32,7 +44,8 @@ def request_run(payload: dict) -> tuple[dict, bytes, bytes]:
         response = client.post("/research", json=payload)
         if response.is_error:
             try:
-                message = _MESSAGES.get(response.json()["error"]["code"])
+                code = response.headers.get("X-ResearchPilot-Reason") or response.json()["error"]["code"]
+                message = _MESSAGES.get(code)
             except (ValueError, TypeError, KeyError):
                 message = None
             raise ClientError(message or f"The API returned HTTP {response.status_code}.")
@@ -46,6 +59,13 @@ def request_run(payload: dict) -> tuple[dict, bytes, bytes]:
         for key in ("candidate_count", "selected_count", "graph_elapsed_ms", "service_elapsed_ms"):
             if type(result[key]) not in (int, float) or not 0 <= result[key] < float("inf"):
                 raise ValueError("Invalid run metrics")
+        if report.execution is not None:
+            if any(report.execution.get(key) != result[key] for key in (
+                "mode", "graph_elapsed_ms", "service_elapsed_ms",
+            )):
+                raise ValueError("Inconsistent execution provenance")
+            if (result["mode"] == "academic") != (report.assessment_source == "model"):
+                raise ValueError("Inconsistent assessment provenance")
         for key in ("trace", "protocol_trace"):
             if not isinstance(result[key], list) or not all(isinstance(row, dict) for row in result[key]):
                 raise ValueError("Invalid trace")
@@ -84,7 +104,8 @@ def show_result(downloads: tuple[dict, bytes, bytes]) -> None:
     st.text(f"Termination  {report['termination']}")
     st.text(report["question"])
     st.caption(f"Assessment source · {report['assessment_source']}")
-    st.caption(ASSESSMENT_NOTICE)
+    if report["assessment_source"] == "scripted":
+        st.caption(ASSESSMENT_NOTICE)
     findings, evidence, details, trace = st.tabs(("Findings", "Evidence", "Run details", "Execution trace"))
     with findings:
         st.subheader("Research plan and findings")
@@ -113,7 +134,9 @@ def show_result(downloads: tuple[dict, bytes, bytes]) -> None:
         st.subheader("Search history")
         _records(report["search_history"])
         st.subheader("Actual usage")
-        _records([result["usage"]])
+        _records([{"mode": result["mode"], **result["usage"]}])
+        if report.get("execution"):
+            _records([report["execution"]])
         _records([{key: result[key] for key in (
             "run_id", "candidate_count", "selected_count", "graph_elapsed_ms", "service_elapsed_ms",
         )}])
@@ -143,7 +166,7 @@ def main() -> None:
         year_from = columns[0].number_input("From year", min_value=1000, max_value=2100, value=None)
         year_to = columns[1].number_input("Through year", min_value=1000, max_value=2100, value=None)
         max_papers = columns[2].number_input("Maximum sources", min_value=1, max_value=20, value=2)
-        mode = st.selectbox("Fixture scenario", options=("normal", "research", "partial"))
+        mode = st.selectbox("Execution mode", options=("normal", "research", "partial", "academic"))
         submitted = st.form_submit_button("Run research", type="primary")
     if submitted:
         st.session_state.pop("result", None)

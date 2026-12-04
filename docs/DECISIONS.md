@@ -149,3 +149,34 @@
   close Chroma and delete the temp directory before releasing admission.
   Check final usage, reserved source counts and monotonic elapsed metrics
   against the existing graph caps and server settings before publication.
+
+- D039 (Day 7A): Reuse Chat Completions for structured planning/assessment
+  and automatic function calling. Keep endpoint and authorization outside
+  request data. Share graph model limits and meter actual HTTP attempts
+  independently. Enforce a byte cap and reserve an uncached token estimate.
+- D040 (Day 7A): Use an explicit owner grant with an exact
+  public question allowlist, pinned model, dated rates, confirmed quota
+  policy and finite run/attempt limits. Reject failed prerequisites and
+  reserve the complete worst-case estimate per accepted submission.
+- D041 (Day 7A): Keep the verified ledger as the publication boundary.
+  Freeze the development inventory, label unverified science provisional,
+  and report synthetic replay separately from scientific evaluation.
+
+- D042 (Day 7A review): Persist a grant fingerprint, full-run reservations,
+  serial admission and suspension in an explicitly initialized SQLite journal.
+  A restarted process opens the same journal in read-write mode and fails
+  closed if it is missing. Require separate approval for run two and
+  provider-specific attestation for the input token bound.
+- D043 (Day 7A review): Request the default OpenAI processing tier and reject
+  unexpected snapshot or tier telemetry. Check OpenAlex free quota before
+  the child accepts work, and retain the established per-search preflight.
+
+- D044 (Day 7A independent review): Stop paid execution on allowlisted
+  academic authentication, quota or paid-usage failures. Report composition
+  preserves only evidence that still passes the established ledger checks.
+- D045 (Day 7A independent review): Treat attempt audit persistence as a
+  prerequisite to sending requests. Keep unresolved journal entries after
+  interruption or audit failure. Do not refund reservations automatically.
+- D046 (Day 7A independent review): Never treat an imported bundle's ledger
+  assertion as attestation. Score internal consistency, trusted runtime
+  attestation and independent source-snapshot verification separately.

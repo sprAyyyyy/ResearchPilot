@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import get_args, TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .retrieval import RetrievalResult
@@ -87,7 +87,22 @@ class SourceIneligible(Exception):
         self.issue = issue
 
 
-ToolError = Literal["unknown_tool", "invalid_arguments", "tool_failure"]
+AcademicFatalCode = Literal[
+    "academic_authentication_failed", "academic_free_quota_exhausted",
+    "academic_quota_unverified", "academic_paid_usage_risk",
+]
+ACADEMIC_FATAL_CODES = frozenset(get_args(AcademicFatalCode))
+
+
+class FatalAcademicError(Exception):
+    def __init__(self, code: AcademicFatalCode, diagnostic: str | None = None) -> None:
+        if code not in ACADEMIC_FATAL_CODES:
+            raise ValueError("Invalid fatal academic code")
+        self.code = code
+        super().__init__(diagnostic or code)
+
+
+ToolError = Literal["unknown_tool", "invalid_arguments", "tool_failure", AcademicFatalCode]
 
 
 @dataclass(frozen=True, slots=True)

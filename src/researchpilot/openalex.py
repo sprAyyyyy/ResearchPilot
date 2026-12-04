@@ -7,6 +7,7 @@ import math
 from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from typing import Literal
 from urllib.parse import unquote
@@ -15,7 +16,7 @@ import httpx
 
 from .academic import normalize_work, openalex_id
 from .cache import PaperCache
-from .schemas import Paper, validate_filters, validate_text
+from .schemas import FatalAcademicError, Paper, validate_filters, validate_text
 
 _BASE_URL = "https://api.openalex.org"
 _FIELDS = (
@@ -33,6 +34,10 @@ def _safe_http_log(_record: logging.LogRecord) -> bool:
 
 class OpenAlexError(Exception):
     """An error with a fixed diagnostic that can be displayed or traced."""
+
+
+class OpenAlexFatalError(FatalAcademicError, OpenAlexError):
+    """An allowlisted failure that must stop academic execution."""
 
 
 class OpenAlexProvider:
@@ -161,21 +166,38 @@ class OpenAlexProvider:
         self._store(identity, (paper,))
         return paper
 
-    async def _check_free_budget(self, deadline: float) -> None:
+    async def preflight_free_run(self, max_searches: int) -> None:
+        if not self._api_key or not 1 <= max_searches <= 12:
+            raise OpenAlexFatalError("academic_quota_unverified", "free_quota_unverified")
+        deadline = asyncio.get_running_loop().time() + self._deadline
+        async with asyncio.timeout_at(deadline):
+            await self._check_free_budget(deadline, searches=max_searches, require_free_singleton=True)
+
+    async def _check_free_budget(
+        self, deadline: float, *, searches: int = 1, require_free_singleton: bool = False,
+    ) -> None:
         # Reserve enough for every possible search attempt. The quota endpoint is free.
         payload = await self._request("/rate-limit", {}, deadline)
         quota = payload.get("rate_limit")
         if not isinstance(quota, dict):
-            raise OpenAlexError("free_quota_unverified")
-        if quota.get("daily_budget_usd") != 1 or quota.get("prepaid_balance_usd") != 0:
-            raise OpenAlexError("free_quota_unverified")
+            raise OpenAlexFatalError("academic_quota_unverified", "free_quota_unverified")
+        prepaid = quota.get("prepaid_balance_usd")
+        if type(prepaid) in (int, float) and prepaid > 0:
+            raise OpenAlexFatalError("academic_paid_usage_risk", "free_quota_unverified")
+        daily = quota.get("daily_budget_usd")
+        if type(prepaid) not in (int, float) or prepaid != 0 or type(daily) not in (int, float) or daily != 1:
+            raise OpenAlexFatalError("academic_quota_unverified", "free_quota_unverified")
         costs = quota.get("endpoint_costs_usd")
         price = costs.get("search") if isinstance(costs, dict) else None
         remaining = quota.get("daily_remaining_usd")
         if any(type(value) not in (float, int) or not 0 <= value <= 1 for value in (price, remaining)):
-            raise OpenAlexError("free_quota_unverified")
-        if remaining < price * _MAX_PAGES * (self._retries + 1):
-            raise OpenAlexError("daily_quota_exhausted")
+            raise OpenAlexFatalError("academic_quota_unverified", "free_quota_unverified")
+        if require_free_singleton and type(costs.get("singleton")) in (int, float) and costs["singleton"] > 0:
+            raise OpenAlexFatalError("academic_paid_usage_risk", "free_quota_unverified")
+        if require_free_singleton and (type(costs.get("singleton")) not in (int, float) or costs["singleton"] != 0):
+            raise OpenAlexFatalError("academic_quota_unverified", "free_quota_unverified")
+        if Decimal(str(remaining)) < Decimal(str(price)) * _MAX_PAGES * (self._retries + 1) * searches:
+            raise OpenAlexFatalError("academic_free_quota_exhausted", "daily_quota_exhausted")
 
     async def _request(self, path: str, params: dict[str, str], deadline: float) -> dict:
         if self._api_key:
@@ -197,7 +219,11 @@ class OpenAlexProvider:
                     if status == 200:
                         return payload
                     if status == 429 and payload.get("reason") == "daily_budget":
-                        raise OpenAlexError("daily_quota_exhausted")
+                        raise OpenAlexFatalError("academic_free_quota_exhausted", "daily_quota_exhausted")
+                    if status == 402:
+                        raise OpenAlexFatalError("academic_paid_usage_risk", "http_402")
+                    if status in (401, 403):
+                        raise OpenAlexFatalError("academic_authentication_failed", f"http_{status}")
                     if status != 429 and not 500 <= status <= 599:
                         raise OpenAlexError(f"http_{status}")
                     error = "rate_limited" if status == 429 else f"http_{status}"

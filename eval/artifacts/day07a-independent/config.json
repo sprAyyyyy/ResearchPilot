@@ -1,0 +1,96 @@
+{
+  "adapter": "ScriptedInvestigator/ScriptedAssessor",
+  "cache": "fresh temporary Chroma per case",
+  "case_count": 20,
+  "condition": "synthetic_replay",
+  "corpus_hashes": {
+    "src/researchpilot/mcp_integration/contracts.py": "27cf4ba606645a0b59206dd35171da9242615b9e16ac78afac085bcdaf75509c",
+    "src/researchpilot/tools.py": "72566dff1d1dbd261bc147ca46b00713c3c4d3376d9f6bdd30188e7b9e34ce51"
+  },
+  "dataset_sha256": "7c80f4a31e348e8b7eaa6d8ad5df54dd7bc73feaf054e2f7e35b77e42cc2abfb",
+  "embedding": {
+    "content_tokens": 254,
+    "dimension": 128,
+    "model": "researchpilot/test-token-hash",
+    "revision": "1"
+  },
+  "exclusions": [
+    {
+      "case_id": "dev-06",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-07",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-08",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-09",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-10",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-11",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-12",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-13",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-14",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-15",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-16",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-17",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-18",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-19",
+      "reason": "source_verification_pending"
+    },
+    {
+      "case_id": "dev-20",
+      "reason": "source_verification_pending"
+    }
+  ],
+  "input_predictions_sha256": null,
+  "predictions_sha256": "a155c8ee999ce51532654bf5c83361f93a2fa0f7b0c17cc2bd797586731dd6b1",
+  "prompt_version": "day06-scripted",
+  "review_sha256": null,
+  "revision": "e16273fb9eba2157704559c1de01ed966afa909d",
+  "scored_at": "2026-12-04T22:52:32.434232+00:00",
+  "scoring_revision": "e16273fb9eba2157704559c1de01ed966afa909d",
+  "settings": {
+    "academic_cache_ttl_seconds": 86400,
+    "allow_cloud_private_input": false,
+    "llm_model": null,
+    "llm_provider": null,
+    "max_model_calls": 8,
+    "max_research_retries": 2,
+    "max_tool_calls": 12,
+    "run_timeout_seconds": 180
+  }
+}

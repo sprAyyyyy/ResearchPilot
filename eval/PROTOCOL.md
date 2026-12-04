@@ -23,3 +23,37 @@ Minimum: no invented references in evaluated outputs (100% deterministic valid c
 
 ## Outputs
 `eval/cases/dev.jsonl`, `eval/cases/test.jsonl` (gold isolated), `eval/manifest.json`, `eval/runs/<run_id>/predictions.jsonl`, `metrics.json`, `config.json`, `errors.csv`, `eval/REPORT.md`. Include split hashes, git SHA, actual command, timestamps, provider/model and test conditions. Do not commit secrets or restricted text. Public artifact may contain only safe IDs/derived metrics.
+
+## Day 7A implementation
+
+The manifest and SHA-256 checks cover the case inventory and synthetic source
+definitions. The runner requires a clean committed revision and writes
+predictions, metrics, configuration and errors under a unique run ID.
+`synthetic_replay` executes the local application. `engineering`,
+`frozen_model` and `live_exploratory` consume separately collected observation
+bundles with their own revision and execution metadata. The scorer never
+starts external execution. For a frozen-model bundle supply its frozen
+corpus hashes and record the source-ledger verification at collection. A
+review file must bind the dataset SHA-256 and SHA-256 of the parsed prediction
+list serialized with `json.dumps(rows, sort_keys=True, ensure_ascii=False)`
+in UTF-8. It maps case IDs under `cases` to adjudications for task success,
+abstention, semantic support by claim ID, and tool/safety annotations when
+available. Missing adjudications are visible in metric coverage. Scientific
+labels cannot be assigned to provisional records through the review file.
+
+## Independent-review scoring contract
+
+The evaluator distinguishes internal citation consistency, local runtime
+attestation and independent matching to a trusted frozen source snapshot.
+Only the in-process runner can supply local runtime attestation. Imported
+bundles bind the prediction-file SHA-256 to the dataset, condition,
+repository revision and corpus metadata. The current synthetic corpus
+is reconstructed from manifest-checked source definitions and verified with
+the source ledger. No trusted academic source snapshot is available. A
+self-declared accepted ledger cannot grant source or runtime credit.
+Report rows retain incomplete, failed, excluded and missing outcomes.
+Final published claim support and pre-verification batch diagnostics have
+different denominators. Counts from rejected batches retain the claims
+and citation attempts, without reproducing rejected text. Counts from
+imported diagnostics are explicitly unverified. Latency uses nearest rank
+among timed attempts and includes application startup and cleanup.

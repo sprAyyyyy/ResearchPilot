@@ -1,0 +1,78 @@
+{
+  "answerability_pending": 15,
+  "attempted_cases": 5,
+  "case_count": 20,
+  "citation_validity": {
+    "denominator": 9,
+    "evaluated": 9,
+    "numerator": 9,
+    "status": "measured",
+    "value": 1
+  },
+  "correct_abstention": {
+    "denominator": 1,
+    "evaluated": 0,
+    "numerator": 0,
+    "status": "pending",
+    "value": null
+  },
+  "excluded_cases": 15,
+  "failures": 0,
+  "false_abstention": {
+    "denominator": 4,
+    "evaluated": 0,
+    "numerator": 0,
+    "status": "pending",
+    "value": null
+  },
+  "latency_count": 5,
+  "latency_p50_ms": 785.1894289999564,
+  "latency_p95_ms": 1132.9257899999448,
+  "missing_predictions": 0,
+  "recall_at_5": {
+    "denominator": 3,
+    "evaluated": 3,
+    "numerator": 3.0,
+    "status": "measured",
+    "value": 1.0
+  },
+  "semantic_support": {
+    "denominator": 9,
+    "evaluated": 0,
+    "numerator": 0,
+    "status": "pending",
+    "value": null
+  },
+  "task_success": {
+    "denominator": 20,
+    "evaluated": 0,
+    "numerator": 0,
+    "status": "pending",
+    "value": null
+  },
+  "timeouts": 0,
+  "tool_choice": {
+    "denominator": 0,
+    "evaluated": 0,
+    "numerator": 0,
+    "status": "unavailable",
+    "value": null
+  },
+  "unsafe_attempt_block_rate": {
+    "denominator": 0,
+    "evaluated": 0,
+    "numerator": 0,
+    "status": "unavailable",
+    "value": null
+  },
+  "usage_coverage": {
+    "adapter_turns": 5,
+    "provider_attempts": 5,
+    "tool_attempts": 5
+  },
+  "usage_totals": {
+    "adapter_turns": 22,
+    "provider_attempts": 0,
+    "tool_attempts": 14
+  }
+}

@@ -1,23 +1,30 @@
-"""Owner of the offline research run and its local result lifetime."""
+"""Owner of the research run and its local result lifetime."""
 
 import asyncio
 from collections import OrderedDict
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
+from os import environ
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
+import httpx
+
 from ..config import Settings, load_settings
-from ..embeddings import FakeEmbedding
+from ..embeddings import FakeEmbedding, MiniLMEmbedding
 from ..local_work import local_work, local_work_scope
 from ..mcp_integration.client import MCPAcademicProvider, MCPClientError, ProtocolEvent
 from ..mcp_integration.contracts import registry_for
+from ..model_research import INVESTIGATOR, PROMPT_VERSION, ModelAssessor, ModelPlanner
+from ..providers import OpenAIProvider
 from ..research_demo import ScriptedAssessor, ScriptedInvestigator, ScriptedPlanner
 from ..research_graph import Dependencies, ResearchRun, TraceEvent, run_research
 from ..research_report import ResearchReport, Usage
 from ..retrieval import ChromaEvidenceStore
-from ..schemas import ResearchRequest
+from ..schemas import ACADEMIC_FATAL_CODES, FatalAcademicError, ResearchRequest
+from .academic import AcademicAccess, AcademicUnavailable
 from .fixture import ASSESSMENT_NOTICE, DEMO_NOTICE, SNAPSHOT_NOTICE, Mode
 from .ledger import verify_report, verify_run_metrics
 
@@ -70,6 +77,8 @@ class ResearchService:
         self, *, results: ResultRepository | None = None, max_concurrent: int = 1,
         settings: Settings | None = None, provider_factory=MCPAcademicProvider,
         store_factory=ChromaEvidenceStore, runner=run_research,
+        academic: AcademicAccess | None = None, academic_provider_factory=None,
+        embedding_factory=MiniLMEmbedding, model_transport: httpx.MockTransport | None = None,
     ) -> None:
         if max_concurrent < 1:
             raise ValueError("Admission limit must be positive")
@@ -79,54 +88,150 @@ class ResearchService:
         self._provider_factory = provider_factory
         self._store_factory = store_factory
         self._runner = runner
+        self._academic = academic
+        self._academic_provider_factory = academic_provider_factory or (lambda: MCPAcademicProvider("academic"))
+        self._embedding_factory = embedding_factory
+        self._model_transport = model_transport
+
+    @property
+    def academic_enabled(self) -> bool:
+        return self._academic is not None
 
     async def research(self, request: ResearchRequest, mode: Mode) -> StoredRun:
-        if mode not in ("normal", "research", "partial"):
-            raise ValueError("Unknown fixture mode")
+        if mode not in ("normal", "research", "partial", "academic"):
+            raise ValueError("Unknown research mode")
+        academic = self._academic if mode == "academic" else None
+        if mode == "academic" and academic is None:
+            raise AcademicUnavailable("academic_disabled")
         if self._slots.locked():
             raise CapacityReached
         # The uncontended acquisition has no suspension point on this event loop.
         async with self._slots:
             started = monotonic()
             run_id = uuid4().hex
-            provider = self._provider_factory()
-            if provider.mode != "synthetic":
-                raise ValueError("Only the synthetic provider is allowed")
-            with TemporaryDirectory(prefix="researchpilot-app-") as directory:
-                store = self._store_factory(Path(directory), FakeEmbedding(), "synthetic")
-                try:
-                    async with local_work_scope():
-                        try:
-                            async with provider.connect():
-                                registry = registry_for(provider, provider.mode, evidence=store)
-                                dependencies = Dependencies(
-                                    ScriptedInvestigator(registry, mode), ScriptedPlanner(),
-                                    ScriptedAssessor(), registry, store,
+            corpus = "academic" if academic else "synthetic"
+            provider = self._academic_provider_factory() if academic else self._provider_factory()
+            if provider.mode != corpus:
+                raise ValueError("Provider source must match the execution mode")
+            settings = self._settings
+            meter = None
+            model = None
+            try:
+                with TemporaryDirectory(prefix="researchpilot-app-") as directory:
+                    store = None
+                    try:
+                        async with local_work_scope():
+                            if academic:
+                                meter = academic.reserve(request.question, run_id=run_id)
+                                if environ.get("OPENALEX_API_KEY", "").strip() != academic.settings.openalex_api_key:
+                                    raise AcademicUnavailable("academic_credentials_required")
+                                try:
+                                    embedding = await local_work(self._embedding_factory, academic.cache_dir)
+                                except Exception:
+                                    raise AcademicUnavailable("academic_model_cache_unavailable") from None
+                                settings = replace(
+                                    academic.settings,
+                                    max_model_calls=min(academic.settings.max_model_calls, meter.grant.attempts_per_run),
                                 )
-                                run = await self._runner(request, dependencies, self._settings)
-                        except MCPClientError:
-                            run = self._provider_failure(request)
-                        report = replace(run.report, limitations=(
-                            DEMO_NOTICE, ASSESSMENT_NOTICE, SNAPSHOT_NOTICE, *run.report.limitations,
-                        ))
-                        if report.assessment_source != "scripted":
-                            raise ValueError("Unexpected fixture assessment source")
-                        await local_work(verify_report, report, request, store)
-                        run = replace(run, report=report)
-                finally:
-                    store.close()
-            elapsed_ms = round((monotonic() - started) * 1000, 2)
-            verify_run_metrics(run, request, self._settings, elapsed_ms)
-            result = StoredRun(run_id, mode, run, provider.trace, elapsed_ms)
-            self.results.add(result)
-            return result
+                            else:
+                                embedding = FakeEmbedding()
+                            store = self._store_factory(Path(directory), embedding, corpus)
+                            try:
+                                transport = (
+                                    httpx.AsyncClient(trust_env=False, transport=self._model_transport)
+                                    if meter else nullcontext()
+                                )
+                                async with transport as client, provider.connect():
+                                    registry = registry_for(provider, corpus, evidence=store)
+                                    if meter:
+                                        model = OpenAIProvider(
+                                            client, meter.grant.model, settings.openai_api_key,
+                                            tool_registry=registry, system_instructions=INVESTIGATOR,
+                                            max_output_tokens=meter.grant.output_tokens,
+                                            max_input_bytes=meter.grant.input_bytes,
+                                            before_request=meter.before_request, observe_usage=meter.observe_usage,
+                                            service_tier=meter.price.service_tier, on_configuration_error=meter.reject_configuration,
+                                            on_outcome=meter.finish_attempt,
+                                        )
+                                        dependencies = Dependencies(
+                                            model, ModelPlanner(model), ModelAssessor(model), registry, store,
+                                        )
+                                    else:
+                                        dependencies = Dependencies(
+                                            ScriptedInvestigator(registry, mode), ScriptedPlanner(),
+                                            ScriptedAssessor(), registry, store,
+                                        )
+                                    run = await self._runner(request, dependencies, settings)
+                            except FatalAcademicError as exc:
+                                run = self._provider_failure(request, academic=True, reason=exc.code)
+                            except MCPClientError:
+                                run = self._provider_failure(request, academic=bool(academic))
+                            if meter:
+                                if run.report.assessment_source != "model" or meter.attempts > run.report.usage.model_calls:
+                                    raise ValueError("Unexpected academic run provenance")
+                                notices = (
+                                    "Model assessment is a proxy for independent scientific review.",
+                                    "Abstract evidence does not establish full-paper review.",
+                                    "Remote source freshness depends on explicit lookup and refresh.",
+                                )
+                            else:
+                                if run.report.assessment_source != "scripted":
+                                    raise ValueError("Unexpected fixture assessment source")
+                                notices = (DEMO_NOTICE, ASSESSMENT_NOTICE, SNAPSHOT_NOTICE)
+                            report = replace(run.report, limitations=(*notices, *run.report.limitations))
+                            await local_work(verify_report, report, request, store)
+                            run = replace(run, report=report)
+                    finally:
+                        if store is not None:
+                            store.close()
+                elapsed_ms = round((monotonic() - started) * 1000, 2)
+                verify_run_metrics(run, request, settings, elapsed_ms)
+                execution = {
+                    "mode": mode,
+                    "embedding": asdict(embedding.identity),
+                    "graph_elapsed_ms": run.elapsed_ms,
+                    "service_elapsed_ms": elapsed_ms,
+                }
+                if meter and meter.audit_failed:
+                    run = replace(run, report=replace(run.report, limitations=(
+                        *run.report.limitations, "Model request audit is incomplete. Reconciliation is required.",
+                    )))
+                if meter:
+                    execution.update(meter.summary(), prompt_version=PROMPT_VERSION,
+                                     reported_model=model.reported_model if model else None)
+                else:
+                    execution.update(provider="scripted", model=None, provider_attempts=0, prompt_version="day06-scripted")
+                run = replace(run, report=replace(run.report, execution=execution))
+                result = StoredRun(run_id, mode, run, provider.trace, elapsed_ms)
+                if meter:
+                    if run.report.termination in ACADEMIC_FATAL_CODES:
+                        meter.reject_configuration()
+                    reason = "audit_failure" if meter.audit_failed else run.report.termination
+                    academic.finish_run(run_id, run.report.status, reason, locked=meter.bound_exceeded or meter.audit_failed)
+                    meter = None
+                self.results.add(result)
+                return result
+            except BaseException as exc:
+                if meter:
+                    cancelled = isinstance(exc, asyncio.CancelledError)
+                    try:
+                        academic.finish_run(
+                            run_id, "cancelled" if cancelled else "failed",
+                            "cancelled" if cancelled else "service_failure",
+                            locked=meter.bound_exceeded or meter.audit_failed,
+                        )
+                    except AcademicUnavailable:
+                        if not cancelled:
+                            raise
+                raise
 
     @staticmethod
-    def _provider_failure(request: ResearchRequest) -> ResearchRun:
+    def _provider_failure(request: ResearchRequest, *, academic: bool = False, reason="provider_error") -> ResearchRun:
         usage = Usage(0, 0, 0)
         report = ResearchReport(
-            question=request.question, status="failed", plan=(), findings=(), assessment_source="scripted",
-            evidence=(), references=(), missing_subquestions=(), limitations=("Fixture MCP startup failed.",),
-            search_history=(), usage=usage, termination="provider_error",
+            question=request.question, status="failed", plan=(), findings=(),
+            assessment_source="model" if academic else "scripted",
+            evidence=(), references=(), missing_subquestions=(), limitations=("The paper MCP server failed.",),
+            search_history=(), usage=usage, termination=reason,
         )
-        return ResearchRun(report, (TraceEvent("mcp_startup", "provider_error", usage, 0),), 0, 0, 0)
+        return ResearchRun(report, (TraceEvent("mcp_startup", reason, usage, 0),), 0, 0, 0)

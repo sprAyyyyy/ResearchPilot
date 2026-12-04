@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect
 
 from ..schemas import ResearchRequest
+from .academic import AcademicUnavailable
 from .export import markdown
 from .fixture import DEMO_NOTICE, Mode
 from .service import CapacityReached, ResearchService
@@ -99,7 +100,7 @@ def create_app(service: ResearchService | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health():
-        return {"status": "ok", "execution": "offline_synthetic"}
+        return {"status": "ok", "execution": "academic_enabled" if service.academic_enabled else "offline_synthetic"}
 
     @app.post("/research", openapi_extra={"requestBody": {
         "required": True, "content": {"application/json": {"schema": ResearchInput.model_json_schema()}},
@@ -124,6 +125,13 @@ def create_app(service: ResearchService | None = None) -> FastAPI:
             return _error(422, "invalid_research_request")
         try:
             return await _on_connection(request, service, submission)
+        except AcademicUnavailable as exc:
+            code = str(exc)
+            if code == "academic_disabled":
+                response = _error(422, "invalid_research_request")
+                response.headers["X-ResearchPilot-Reason"] = code
+                return response
+            return _error(403, code)
         except CapacityReached:
             return _error(429, "research_capacity_reached")
         except Exception:

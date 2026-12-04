@@ -325,3 +325,37 @@ The acceptance boundary also checks each reference title against the active
 source manifest. The abstract snapshot keeps the title as optional metadata,
 with a null default for historical manifests. Title metadata does not change
 document, chunk, evidence, or claim IDs.
+
+## Day 7 academic mode
+
+`ResearchService` constructs the same graph with `ModelPlanner`,
+`OpenAIProvider` and `ModelAssessor` when the operator injects academic access.
+The planner and assessor use typed JSON-schema responses. The investigator
+uses the host registry's function specifications and automatic tool selection.
+A single budget covers all model roles. The transport meters outbound attempts
+and recognized usage without retaining raw response bodies. The service shuts
+down the child and drains local work before accepting the resulting ledger.
+Its academic export carries the mode, reported model identity when available,
+embedding version, token coverage, estimate basis and both elapsed times.
+Frozen replay evaluation is an external consumer of the application boundary.
+
+Each explicitly initialized authorization journal serializes grant admissions
+with a SQLite write transaction. The stored fingerprint binds immutable
+terms across invocations. A cumulative reservation survives interruptions;
+a second run requires a separate operator approval. The journal stores no
+credentials. The one-shot operator command uses the same service as the API.
+
+### Independent-review boundaries
+
+Academic startup completes quota preflight before model construction.
+An allowlisted startup failure is sent in MCP discovery metadata with no
+available tools. Confirmed authentication, quota, configuration and
+paid-risk failures from a tool take the graph directly to deterministic
+report composition after any needed source quarantine. Recoverable network
+observations and retractions retain their original behavior.
+
+The authorization journal records a run and its cumulative reservation,
+then commits each attempt reservation before handing the request to HTTP.
+It stores fixed outcomes and aggregate reported token counts. Local
+analysis and report acceptance finish before the journal records a terminal
+run state. A crash leaves any pending state unresolved and prevents replay.

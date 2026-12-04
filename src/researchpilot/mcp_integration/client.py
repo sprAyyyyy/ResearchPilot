@@ -17,7 +17,7 @@ from mcp_types.version import KNOWN_PROTOCOL_VERSIONS
 
 from ..academic import openalex_id
 from ..documents import validate_paper_id
-from ..schemas import Paper
+from ..schemas import ACADEMIC_FATAL_CODES, FatalAcademicError, Paper
 from ..tools import SearchArguments
 from .contracts import APPROVED, GET, SEARCH, Mode, approved_tools, registry_for, validate_discovery, validate_papers
 
@@ -207,7 +207,7 @@ class MCPAcademicProvider:
                 async with asyncio.timeout(self._connect_timeout):
                     await stack.enter_async_context(client)
                     await self._discover(client)
-            except MCPClientError:
+            except (MCPClientError, FatalAcademicError):
                 raise
             except Exception as exc:
                 raise MCPClientError(_error_code(exc, "connection_failed")) from None
@@ -231,6 +231,9 @@ class MCPAcademicProvider:
         if client.protocol_version not in KNOWN_PROTOCOL_VERSIONS or capabilities.tools is None:
             raise MCPClientError("incompatible_server")
         reply = await client.list_tools()
+        failure = (reply.meta or {}).get("researchpilot/academic_failure")
+        if self.mode == "academic" and isinstance(failure, str) and failure in ACADEMIC_FATAL_CODES:
+            raise FatalAcademicError(failure)
         try:
             validate_discovery(reply, approved_tools(registry_for(self, self.mode)))
         except ValueError:
@@ -258,6 +261,11 @@ class MCPAcademicProvider:
             self._trace.add("invoke", code, started, name)
             raise MCPClientError(code) from None
         if result.is_error:
+            if self.mode == "academic" and len(result.content) == 1 and isinstance(result.content[0], types.TextContent):
+                failure = result.content[0].text
+                if failure in ACADEMIC_FATAL_CODES:
+                    self._trace.add("invoke", failure, started, name)
+                    raise FatalAcademicError(failure)
             raise MCPClientError("tool_error")
         return result.structured_content
 
