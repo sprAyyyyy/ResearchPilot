@@ -240,6 +240,8 @@ def score(cases, predictions, reviews=None, *, local_runtime=False, snapshot=Non
                 valid = False if not consistent else checked.get(item)
                 if valid is None:
                     verification_gaps["trusted_source_snapshot_unavailable"] += 1
+                elif not valid:
+                    verification_gaps["trusted_source_mismatch" if consistent else "internal_citation_invalid"] += 1
                 citations.append(valid)
             semantic.append(
                 _judgment(review.get("semantic", {}).get(claim["claim_id"]))

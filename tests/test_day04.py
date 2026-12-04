@@ -808,7 +808,9 @@ def test_academic_fatal_stops_paid_stdio(monkeypatch, tmp_path, processes, scena
     journal = tmp_path / "grant.sqlite3"
     AcademicAccess.initialize_journal(journal)
 
-    def respond(request):
+    parent = None
+
+    async def respond(request):
         stage = len(turns)
         assert stage < attempts
         with closing(sqlite3.connect(journal)) as db:
@@ -817,7 +819,8 @@ def test_academic_fatal_stops_paid_stdio(monkeypatch, tmp_path, processes, scena
             )
         turns.append(stage)
         if scenario == "review_cancel":
-            raise asyncio.CancelledError
+            parent.cancel()
+            await asyncio.Future()
         content = ('{"objectives":["Identify the evidence","Assess the result"]}', None,
                    "The search did not establish an answer.", '{"claims":[]}')[stage]
         message = {"role": "assistant", "content": content}
@@ -846,18 +849,23 @@ def test_academic_fatal_stops_paid_stdio(monkeypatch, tmp_path, processes, scena
         academic=AcademicAccess(grant, settings, tmp_path, journal=journal),
         embedding_factory=lambda _: FakeEmbedding(), model_transport=httpx.MockTransport(respond),
     )
+    async def run():
+        nonlocal parent
+        parent = asyncio.current_task()
+        return await service.research(ResearchRequest(question), "academic")
+
     if scenario == "review_boundary_failure":
         def reject(*_args):
             raise InvalidReport("private report detail")
 
         monkeypatch.setattr(service_module, "verify_report", reject)
         with pytest.raises(InvalidReport):
-            asyncio.run(service.research(ResearchRequest(question), "academic"))
+            asyncio.run(run())
     elif scenario == "review_cancel":
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(service.research(ResearchRequest(question), "academic"))
+            asyncio.run(run())
     else:
-        stored = asyncio.run(service.research(ResearchRequest(question), "academic"))
+        stored = asyncio.run(run())
         assert stored.run.report.termination == reason
         assert stored.run.report.execution["provider_attempts"] == attempts
         assert stored.protocol_trace[-1].status == "context_closed"

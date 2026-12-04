@@ -192,6 +192,10 @@ class ResearchService:
                     "graph_elapsed_ms": run.elapsed_ms,
                     "service_elapsed_ms": elapsed_ms,
                 }
+                if meter and meter.audit_failed:
+                    run = replace(run, report=replace(run.report, limitations=(
+                        *run.report.limitations, "Model request audit is incomplete. Reconciliation is required.",
+                    )))
                 if meter:
                     execution.update(meter.summary(), prompt_version=PROMPT_VERSION,
                                      reported_model=model.reported_model if model else None)
@@ -202,8 +206,8 @@ class ResearchService:
                 if meter:
                     if run.report.termination in ACADEMIC_FATAL_CODES:
                         meter.reject_configuration()
-                    academic.finish_run(run_id, run.report.status, run.report.termination,
-                                        locked=meter.bound_exceeded or meter.audit_failed)
+                    reason = "audit_failure" if meter.audit_failed else run.report.termination
+                    academic.finish_run(run_id, run.report.status, reason, locked=meter.bound_exceeded or meter.audit_failed)
                     meter = None
                 self.results.add(result)
                 return result
