@@ -33,6 +33,8 @@ def registry_for(
     provider: AcademicProvider, mode: Mode, *, evidence: EvidenceBackend | None = None,
 ) -> ToolRegistry:
     """Build locally authorized paper tools and optional host-side evidence retrieval."""
+    if getattr(provider, "mode", mode) != mode:
+        raise ValueError("Paper provider does not match registry mode")
     return ToolRegistry(fixture_search=None, academic=provider, paper_mode=mode, evidence=evidence)
 
 

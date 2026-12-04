@@ -532,5 +532,8 @@ def test_mcp_registry_rejects_mismatched_evidence_corpus(mode):
         corpus="academic" if mode == "synthetic" else "synthetic",
         retrieve_evidence=lambda *args: pytest.fail("mismatched backend executed"),
     )
-    with pytest.raises(ValueError, match="does not match registry mode"):
-        registry_for(MCPAcademicProvider(mode), mode, evidence=backend)
+    provider = MCPAcademicProvider(mode)
+    with pytest.raises(ValueError, match="Evidence backend does not match registry mode"):
+        registry_for(provider, mode, evidence=backend)
+    with pytest.raises(ValueError, match="Paper provider does not match registry mode"):
+        registry_for(provider, backend.corpus, evidence=backend)
