@@ -140,7 +140,10 @@ class OpenAlexProvider:
         work_id = openalex_id(paper_id)
         identity = ("get", work_id)
         cached = self._lookup(identity)
+        expected_id = f"openalex:{work_id}"
         if cached:
+            if cached[0].paper_id != expected_id:
+                raise OpenAlexError("identity_mismatch")
             return cached[0]
         deadline = asyncio.get_running_loop().time() + self._deadline
         try:
@@ -151,6 +154,8 @@ class OpenAlexProvider:
         paper = normalize_work(raw, datetime.now(UTC).isoformat())
         if paper is None:
             raise OpenAlexError("invalid_response")
+        if paper.paper_id != expected_id:
+            raise OpenAlexError("identity_mismatch")
         self._store(identity, (paper,))
         return paper
 

@@ -8,7 +8,7 @@ Phase 0: design pack prepared; owner authorized public repository and initial do
 | Phase 0 environment bootstrap | Verified | Cloud Python 3.12.14 and uv 0.13.9 available |
 | Phase 0 repository bootstrap | Verified locally | Locked sync, Ruff exit 0, pytest exit 0 (9 passed), standalone installed-package import |
 | Day 1 agent foundation | Implemented and verified offline | Branch `day/01-foundation` from `8ff76db53346b7dff39c8b46cd2eb8567fd93012`. Ruff exit 0, pytest exit 0 (30 passed), offline CLI exit 0. Real-model smoke unrun. |
-| Day 2 academic search | Implemented and verified | 2026-12-03. Branch `day/02-academic-search` from `689068c52f2dcfe010a0d6efe393ff18c2cce57f`. Locked sync, Ruff, and pytest exited 0 (78 passed). OpenAlex search and singleton lookup succeeded. Cache miss and hit reproduced. |
+| Day 2 academic search | Implemented and verified | 2026-12-03. Branch `day/02-academic-search` from `689068c52f2dcfe010a0d6efe393ff18c2cce57f`. Locked sync, Ruff, and pytest exited 0 (78 passed). OpenAlex search and singleton lookup succeeded. Cache miss and hit reproduced. PR #3 review follow-up verified 83 passing offline tests. |
 | Day 3–6 core implementation | Pending | — |
 | Day 7 MVP | Not started | — |
 | Day 8–13 optimization and evaluation | Not started | — |

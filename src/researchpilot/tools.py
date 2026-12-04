@@ -1,6 +1,7 @@
 """Allowlisted academic tools and the synthetic fixture search."""
 
 import json
+from copy import deepcopy
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -22,6 +23,34 @@ SEARCH_SPEC = {
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20},
             },
             "required": ["query", "limit"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+ACADEMIC_SEARCH_SPEC = {
+    "type": "function",
+    "function": {
+        "name": "search_papers",
+        "description": "Search OpenAlex works for public scholarly metadata and available abstracts.",
+        "parameters": SEARCH_SPEC["function"]["parameters"],
+    },
+}
+GET_PAPER_SPEC = {
+    "type": "function",
+    "function": {
+        "name": "get_paper",
+        "description": "Look up public OpenAlex metadata and any abstract by work ID.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "paper_id": {
+                    "type": "string",
+                    "description": "An OpenAlex work ID such as W123, openalex:W123, or https://openalex.org/W123.",
+                },
+            },
+            "required": ["paper_id"],
             "additionalProperties": False,
         },
     },
@@ -88,9 +117,12 @@ SearchTool = Callable[[SearchArguments], Awaitable[tuple[Paper, ...]]]
 
 class ToolRegistry:
     def __init__(
-        self, fixture_search: SearchTool, academic: AcademicProvider | None = None,
+        self, fixture_search: SearchTool | None = search_fixture_papers,
+        academic: AcademicProvider | None = None,
     ) -> None:
-        self._tools = {SEARCH_NAME: (parse_search_arguments, fixture_search, None)}
+        self._tools = {}
+        if fixture_search is not None:
+            self._register(SEARCH_SPEC, parse_search_arguments, fixture_search, None)
         if academic is not None:
             async def search(args: SearchArguments) -> tuple[Paper, ...]:
                 return await academic.search_papers(args.query, args.year_from, args.year_to, args.limit)
@@ -98,8 +130,19 @@ class ToolRegistry:
             async def get(paper_id: str) -> tuple[Paper, ...]:
                 return (await academic.get_paper(paper_id),)
 
-            self._tools["search_papers"] = (parse_search_arguments, search, "openalex")
-            self._tools["get_paper"] = (_parse_get_arguments, get, "openalex")
+            self._register(ACADEMIC_SEARCH_SPEC, parse_search_arguments, search, "openalex")
+            self._register(GET_PAPER_SPEC, _parse_get_arguments, get, "openalex")
+
+    @classmethod
+    def for_academic(cls, provider: AcademicProvider) -> "ToolRegistry":
+        return cls(fixture_search=None, academic=provider)
+
+    def _register(self, spec: dict, parse: Callable, execute: Callable, source: str | None) -> None:
+        self._tools[spec["function"]["name"]] = (deepcopy(spec), parse, execute, source)
+
+    @property
+    def specifications(self) -> list[dict]:
+        return [deepcopy(spec) for spec, *_ in self._tools.values()]
 
     def __contains__(self, name: str) -> bool:
         return name in self._tools
@@ -108,7 +151,7 @@ class ToolRegistry:
         tool = self._tools.get(call.name)
         if tool is None:
             return ToolResult(call.call_id, error="unknown_tool")
-        parse, execute, source = tool
+        _, parse, execute, source = tool
         try:
             args = parse(call.arguments, request)
         except (ValueError, TypeError, RecursionError):

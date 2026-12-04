@@ -11,8 +11,9 @@ from researchpilot.agent import run_agent
 from researchpilot.cache import PaperCache
 from researchpilot.config import load_settings
 from researchpilot.openalex import OpenAlexError, OpenAlexProvider
-from researchpilot.providers import _encode_message
+from researchpilot.providers import OPENAI_ENDPOINT, OpenAIProvider, _encode_message
 from researchpilot.schemas import ModelReply, Paper, ResearchRequest, ToolCall
+from researchpilot.tools import SEARCH_NAME, ToolRegistry
 
 
 def work(number, **fields):
@@ -390,3 +391,152 @@ def test_outer_deadline_cancels_retry_backoff():
 
     invoke(handler, exercise)
     assert len(calls) == 1
+
+
+def test_openai_academic_payload_dispatch_and_correlated_observations():
+    instructions = "Report retrieved OpenAlex IDs and label abstracts."
+    model_calls, academic_calls = [], []
+    proposals = [
+        ("search-1", "search_papers", {"query": "dense retrieval", "limit": 3}),
+        ("lookup-2", "get_paper", {"paper_id": "openalex:W42"}),
+    ]
+
+    def model_response(request):
+        assert request.method == "POST" and str(request.url) == OPENAI_ENDPOINT
+        body = json.loads(request.content)
+        turn = len(model_calls)
+        model_calls.append(body)
+        tools = {tool["function"]["name"]: tool["function"] for tool in body["tools"]}
+        assert set(tools) == {"search_papers", "get_paper"}
+        assert tools["search_papers"]["parameters"]["required"] == ["query", "limit"]
+        assert tools["get_paper"]["parameters"]["required"] == ["paper_id"]
+        assert all(not tool["parameters"]["additionalProperties"] for tool in tools.values())
+        assert body["tool_choice"] == ("required" if turn == 0 else "auto")
+        assert body["messages"][0] == {"role": "system", "content": instructions}
+        assert SEARCH_NAME not in request.content.decode()
+        if turn:
+            assistant, observation = body["messages"][-2:]
+            call_id, name, args = proposals[turn - 1]
+            assert assistant["role"] == "assistant" and observation["role"] == "tool"
+            call, = assistant["tool_calls"]
+            assert call["id"] == observation["tool_call_id"] == call_id
+            assert call["function"]["name"] == name
+            assert json.loads(call["function"]["arguments"]) == args
+            data = json.loads(observation["content"])
+            assert data["source"] == "openalex" and data["error"] is None
+            assert data["papers"][0]["paper_id"] == "openalex:W42"
+            assert data["papers"][0]["access_level"] == ("metadata" if turn == 1 else "abstract")
+        message = {"role": "assistant"}
+        if turn < len(proposals):
+            call_id, name, args = proposals[turn]
+            message["tool_calls"] = [{
+                "id": call_id, "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)},
+            }]
+            finish_reason = "tool_calls"
+        else:
+            message["content"] = "OpenAlex W42 has an abstract."
+            finish_reason = "stop"
+        return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": finish_reason}]})
+
+    def academic_response(request):
+        path = request.url.path
+        academic_calls.append(path)
+        if path == "/works":
+            assert request.url.params["search"] == "dense retrieval"
+            assert request.url.params["per_page"] == "1"
+            return httpx.Response(200, json={"results": [work(42)]})
+        assert path == "/works/W42"
+        return httpx.Response(200, json=work(42, abstract_inverted_index={"Example": [0]}))
+
+    async def exercise(academic):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(model_response)) as model_client:
+            model = OpenAIProvider(
+                model_client, "test-model", "test-key", tool_registry=ToolRegistry.for_academic(academic),
+                system_instructions=instructions, first_tool_choice="required",
+            )
+            return await run_agent(ResearchRequest("Find an abstract", max_papers=1), model, load_settings({}))
+
+    result = invoke(academic_response, exercise)
+    assert result.status == "complete"
+    assert result.answer == "OpenAlex W42 has an abstract."
+    assert (result.model_calls, result.tool_calls) == (3, 2)
+    assert academic_calls == ["/works", "/works/W42"]
+
+
+def test_openai_academic_registry_blocks_fixture_and_invalid_calls_at_runtime():
+    calls = [
+        {"id": "fixture", "type": "function", "function": {
+            "name": SEARCH_NAME, "arguments": '{"query":"retrieval","limit":1}',
+        }},
+        {"id": "invalid", "type": "function", "function": {
+            "name": "get_paper", "arguments": '{"paper_id":"https://example.org/W42"}',
+        }},
+    ]
+
+    def model_response(request):
+        body = json.loads(request.content)
+        assert body["tool_choice"] == "auto"
+        assert "fixtures" not in body["messages"][0]["content"]
+        if len(body["messages"]) == 2:
+            return httpx.Response(200, json={"choices": [{
+                "finish_reason": "tool_calls", "message": {"role": "assistant", "tool_calls": calls},
+            }]})
+        observations = body["messages"][-2:]
+        assert [(item["tool_call_id"], json.loads(item["content"])["error"]) for item in observations] == [
+            ("fixture", "unknown_tool"), ("invalid", "invalid_arguments"),
+        ]
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": "No results."},
+        }]})
+
+    async def exercise(academic):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(model_response)) as model_client:
+            registry = ToolRegistry.for_academic(academic)
+            with pytest.raises(ValueError, match="must be registered"):
+                OpenAIProvider(
+                    model_client, "test-model", "test-key", tool_registry=registry, first_tool_choice=SEARCH_NAME,
+                )
+            model = OpenAIProvider(model_client, "test-model", "test-key", tool_registry=registry)
+            return await run_agent(ResearchRequest("Academic request"), model, load_settings({}))
+
+    assert invoke(lambda _: pytest.fail("unexpected academic request"), exercise).status == "complete"
+
+
+def test_singleton_accepts_matching_canonical_identity():
+    def handler(request):
+        assert request.url.path == "/works/W42"
+        return httpx.Response(200, json={"id": "https://openalex.org/w42", "title": "Matching work"})
+
+    paper = invoke(handler, lambda provider: provider.get_paper(" openalex:W42 "))
+    assert paper.paper_id == "openalex:W42"
+
+
+def test_singleton_rejects_mismatched_identity_and_only_caches_matching_response(tmp_path):
+    replies = iter([work(43), work(42)])
+    cache = PaperCache(tmp_path / "cache.sqlite3", 60)
+    events = []
+
+    def handler(request):
+        assert request.url.path == "/works/W42"
+        return httpx.Response(200, json=next(replies))
+
+    async def exercise(provider):
+        with pytest.raises(OpenAlexError, match="^identity_mismatch$"):
+            await provider.get_paper("W42")
+        assert cache.get("openalex", ("get", "W42")) is None
+        paper = await provider.get_paper("W42")
+        assert paper.paper_id == "openalex:W42"
+        assert await provider.get_paper("W42") == paper
+
+    invoke(handler, exercise, cache=cache, cache_event=events.append)
+    assert events == ["miss", "miss", "hit"]
+
+
+def test_singleton_does_not_follow_redirect():
+    def handler(request):
+        assert request.url.path == "/works/W42"
+        return httpx.Response(301, headers={"Location": "https://api.openalex.org/works/W43"})
+
+    with pytest.raises(OpenAlexError, match="^http_301$"):
+        invoke(handler, lambda provider: provider.get_paper("W42"))

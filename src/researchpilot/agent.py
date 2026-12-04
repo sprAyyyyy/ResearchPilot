@@ -30,7 +30,11 @@ async def run_agent(
     search: SearchTool = search_fixture_papers,
     academic: AcademicProvider | None = None,
 ) -> RunResult:
-    registry = ToolRegistry(search, academic)
+    registry = getattr(provider, "tool_registry", None)
+    if registry is None:
+        registry = ToolRegistry(search, academic)
+    elif search is not search_fixture_papers or academic is not None:
+        raise ValueError("Configure tools on the model provider's registry")
     messages: list[Message] = [request]
     trace: list[str] = []
     model_calls = tool_calls = 0

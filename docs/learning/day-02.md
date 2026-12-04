@@ -22,9 +22,17 @@
    an academic provider is injected. `run_agent` enforces the budgets and
    calls the registry. The CLI can use the same provider without a model.
    Tests swap the HTTP transport while exercising the real adapter.
+   For model-driven research, pass `ToolRegistry.for_academic(academic)` as
+   `tool_registry` to `OpenAIProvider`. The adapter advertises that
+   registry's JSON specifications, and `run_agent` uses the same registry
+   to validate and dispatch tool calls. The academic registry contains only
+   the two OpenAlex tools. `system_instructions`, `first_tool_choice`, and
+   `tool_choice` configure the prompt and selection policy.
 4. **Normalization.** `normalize_work` converts nested authorships and
    open-access metadata into `Paper`. An invalid work ID prevents stable
-   identification, so the record is skipped. Missing titles, years,
+   identification, so the record is skipped. For singleton lookups, the
+   canonical returned ID must match the request. A mismatched work or
+   redirect fails before the response can populate the cache. Missing titles, years,
    citation counts, or flags remain unknown. The citation count `0` and
    retraction flag `false` retain their distinct meanings.
 5. **DOI deduplication.** `normalize_doi` strips recognized resolver prefixes,
@@ -39,7 +47,8 @@
    normalized argument tuple and stores records under provider and schema
    version. A hit skips HTTP and preserves the original `fetched_at`. At
    `age >= TTL` the next lookup misses. An atomic upsert refreshes a complete
-   result. An empty successful list is cached. HTTP GET is read-only with
+   result. An empty successful list is cached. Cache schema version 2 bypasses
+   entries written before the singleton identity validation. HTTP GET is read-only with
    respect to scholarly records, but repeat searches can still consume quota.
 8. **Rate limits and backoff.** `_request` retries temporary 429 responses,
    5xx responses, and transport errors up to the configured cap. Delays start

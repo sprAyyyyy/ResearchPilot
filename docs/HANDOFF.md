@@ -118,5 +118,29 @@ eviction sweep or concurrent request coalescing. The free-tier check is a
 point-in-time observation. A shared account can change allowance while a
 request is running. Use the owner's configured free account for the demo.
 The hosted model smoke remains fixture-only. Academic tool routing was
-verified with a fake model and MockTransport. The next planned work requires
+verified with an offline fake model and with the actual Chat Completions
+adapter on MockTransport. The next planned work requires
 owner approval.
+
+
+### PR #3 independent review follow-up
+
+`OpenAIProvider` reads tool specifications from its `tool_registry`, which
+the agent also uses for dispatch. Use `ToolRegistry.for_academic(academic)`
+with the adapter's `tool_registry` argument to enable only `search_papers`
+and `get_paper`. This configuration defaults to automatic tool selection.
+The fixture smoke retains the forced fixture search on its initial turn.
+The academic CLI remains a direct OpenAlex client.
+
+`get_paper` requires the returned canonical work ID to match the requested ID
+before caching. Redirects and merged-work aliases are rejected. The cache
+schema version changed to 2, so entries created before this validation are
+bypassed and refreshed on demand.
+
+Locked offline sync, Ruff and the complete offline suite each exited 0.
+Pytest reported 83 passing tests, including the original 78 tests. The new
+MockTransport tests verify the academic-only model payload, correlated
+search and lookup tool turns, rejection of fixture calls and invalid
+arguments, and successful completion. Singleton tests verify matching IDs,
+rejected redirects and `miss, miss, hit` following a mismatch and then a
+matching response. No live OpenAI or OpenAlex calls were made for the fixes.
