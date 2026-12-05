@@ -246,6 +246,15 @@ class ChromaEvidenceStore:
                 self._collection.delete(ids=stale[index:index + self._batch_size])
         return chunks
 
+    def bound_host_query(self, query: str) -> str:
+        """Fit a host-generated query to the active embedding tokenizer."""
+        text = query[:MAX_QUERY_LENGTH].strip()
+        offsets = self._embedding.offsets(text)
+        limit = self._embedding.identity.content_tokens
+        if len(offsets) > limit:
+            text = text[:offsets[limit - 1][1]].rstrip()
+        return text if offsets else ""
+
     def _embed(self, texts: list[str]) -> list[list[float]]:
         return checked_vectors(self._embedding.embed(texts), len(texts), self._embedding.identity.dimension)
 

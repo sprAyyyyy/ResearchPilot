@@ -812,7 +812,7 @@ def _academic_model_stdio_chroma_application(
     else:
         access = recovery_access
     service = ResearchService(
-        academic=access,
+        academic=access, evidence_first=False,
         embedding_factory=lambda _: FakeEmbedding(),
         model_transport=httpx.MockTransport(respond),
     )
@@ -948,7 +948,7 @@ def test_academic_fatal_stops_paid_stdio(monkeypatch, tmp_path, processes, scena
         })
 
     service = service_module.ResearchService(
-        academic=AcademicAccess(grant, settings, tmp_path, journal=journal),
+        academic=AcademicAccess(grant, settings, tmp_path, journal=journal), evidence_first=False,
         embedding_factory=lambda _: FakeEmbedding(), model_transport=httpx.MockTransport(respond),
     )
     async def run():
@@ -984,3 +984,98 @@ def test_academic_fatal_stops_paid_stdio(monkeypatch, tmp_path, processes, scena
             [("cancelled", None, None)] if scenario == "review_cancel" else [("response", 100, 25)] * attempts
         )
         assert Decimal(db.execute("SELECT reserved FROM approval").fetchone()[0]) == Decimal("0.123")
+
+
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
+    reason="requires the full application profile",
+)
+def test_evidence_first_academic_stdio_chroma_application(monkeypatch, tmp_path):
+    """Mock upstream model and paper HTTP while running the real host workflow."""
+    import os
+    from datetime import date
+    from decimal import Decimal
+
+    import httpx
+
+    from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, LiveApproval, Price
+    from researchpilot.application.service import ResearchService
+    from researchpilot.embeddings import MiniLMEmbedding
+    from researchpilot.model_research import EVIDENCE_FIRST_PROMPT_VERSION
+
+    peer = _start_academic_peer(monkeypatch, tmp_path, "review_experimental")
+    question = "What academic retrieval topic does the mock abstract mention?"
+    today = date.today()
+    settings = load_settings({
+        "LLM_PROVIDER": "openai", "LLM_MODEL": APPROVED_MODEL, "OPENAI_API_KEY": "model-placeholder",
+        "OPENALEX_API_KEY": "mock-key", "MAX_RESEARCH_RETRIES": "0",
+    })
+    journal = tmp_path / "grant.sqlite3"
+    AcademicAccess.initialize_journal(journal)
+    grant = LiveApproval(
+        "openai", APPROVED_MODEL, frozenset({question}), 1, 8, 60_000, 65_536, 2048, Decimal("1"),
+        Price(APPROVED_MODEL, Decimal("0.75"), Decimal("4.50"), today), today, 49, today,
+    )
+    calls = []
+
+    def respond(request):
+        assert str(request.url) == "https://api.openai.com/v1/chat/completions"
+        body = json.loads(request.content)
+        schema = body.get("response_format", {}).get("json_schema", {}).get("name")
+        calls.append(schema)
+        content = json.loads(body["messages"][-1]["content"])
+        message = {"role": "assistant"}
+        if schema == "research_plan":
+            message["content"] = json.dumps({"objectives": [
+                "Identify the academic retrieval topic", "Check the abstract wording",
+            ]})
+        elif schema is None:
+            assert calls.count(None) <= 2
+            if calls.count(None) == 2:
+                assert body["messages"][-1]["role"] == "tool"
+                assert content["papers"] and content["retrieval_eligibility"]["eligible_paper_ids"] == []
+            message.update(content=None, tool_calls=[{
+                "id": f"search-{len(calls)}", "type": "function", "function": {
+                    "name": SEARCH,
+                    "arguments": json.dumps({"query": f"academic retrieval {len(calls)}", "limit": 1}),
+                },
+            }])
+        elif schema == "evidence_synthesis":
+            assert content["sources_metadata"][0]["paper_id"] == "openalex:W123"
+            assert content["evidence"][0]["excerpt"] == "Academic retrieval"
+            assert "messages" not in content
+            message["content"] = json.dumps({"draft": "The abstract mentions academic retrieval."})
+        else:
+            assert schema == "research_assessment"
+            assert content["draft"] == "The abstract mentions academic retrieval."
+            evidence_id = content["evidence"][0]["evidence_id"]
+            message["content"] = json.dumps({"claims": [
+                {"subquestion_id": objective, "text": "The abstract mentions academic retrieval.",
+                 "evidence_ids": [evidence_id], "assessment": "supported"}
+                for objective in ("q1", "q2")
+            ]})
+        return httpx.Response(200, json={
+            "model": APPROVED_MODEL, "service_tier": "default",
+            "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
+            "choices": [{"finish_reason": "tool_calls" if schema is None else "stop", "message": message}],
+        })
+
+    minilm = os.getenv("RESEARCHPILOT_TEST_MINILM_CACHE")
+    service = ResearchService(
+        academic=AcademicAccess(grant, settings, Path(minilm) if minilm else tmp_path, journal=journal),
+        embedding_factory=MiniLMEmbedding if minilm else lambda _: FakeEmbedding(),
+        model_transport=httpx.MockTransport(respond),
+    )
+    stored = asyncio.run(service.research(ResearchRequest(question), "academic"))
+    report = stored.run.report
+    assert calls == ["research_plan", None, None, "evidence_synthesis", "research_assessment"]
+    assert report.status == "complete"
+    assert len(report.evidence) == 1
+    assert all(finding.evidence_ids == (report.evidence[0].evidence_id,) for finding in report.findings)
+    assert report.execution["prompt_version"] == EVIDENCE_FIRST_PROMPT_VERSION
+    assert report.execution["provider_attempts"] == 5
+    if minilm:
+        assert report.execution["embedding"]["dimension"] == 384
+    assert report.execution["academic_http_accounting"]["http_attempts"] == 5
+    assert peer.read_text().splitlines() == ["/rate-limit", "/rate-limit", "/works", "/rate-limit", "/works"]
+    assert any(e.node == "evidence_acquisition" and e.status == "retrieved" for e in stored.run.trace)

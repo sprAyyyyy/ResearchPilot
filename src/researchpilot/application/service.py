@@ -18,10 +18,13 @@ from ..embeddings import FakeEmbedding, MiniLMEmbedding
 from ..local_work import local_work, local_work_scope
 from ..mcp_integration.client import MCPAcademicProvider, MCPClientError, ProtocolEvent
 from ..mcp_integration.contracts import registry_for
-from ..model_research import INVESTIGATOR, PROMPT_VERSION, ModelAssessor, ModelPlanner
+from ..model_research import (
+    EVIDENCE_FIRST_INVESTIGATOR, EVIDENCE_FIRST_PROMPT_VERSION, INVESTIGATOR, PROMPT_VERSION,
+    EvidenceFirstModel, ModelAssessor, ModelPlanner,
+)
 from ..providers import OpenAIProvider
 from ..research_demo import ScriptedAssessor, ScriptedInvestigator, ScriptedPlanner
-from ..research_graph import Dependencies, ResearchRun, TraceEvent, run_research
+from ..research_graph import Dependencies, PhasePolicy, ResearchRun, TraceEvent, run_research
 from ..research_report import ResearchReport, Usage
 from ..retrieval import ChromaEvidenceStore
 from ..schemas import ACADEMIC_FATAL_CODES, FatalAcademicError, ResearchRequest
@@ -80,6 +83,7 @@ class ResearchService:
         store_factory=ChromaEvidenceStore, runner=run_research,
         academic: AcademicAccess | None = None, academic_provider_factory=None,
         embedding_factory=MiniLMEmbedding, model_transport: httpx.MockTransport | None = None,
+        evidence_first: bool = True, phase_policy: PhasePolicy = PhasePolicy(),
     ) -> None:
         if max_concurrent < 1:
             raise ValueError("Admission limit must be positive")
@@ -93,6 +97,8 @@ class ResearchService:
         self._academic_provider_factory = academic_provider_factory or (lambda: MCPAcademicProvider("academic"))
         self._embedding_factory = embedding_factory
         self._model_transport = model_transport
+        self._evidence_first = evidence_first
+        self._phase_policy = phase_policy
 
     @property
     def academic_enabled(self) -> bool:
@@ -149,7 +155,9 @@ class ResearchService:
                                     if meter:
                                         model = OpenAIProvider(
                                             client, meter.grant.model, settings.openai_api_key,
-                                            tool_registry=registry, system_instructions=INVESTIGATOR,
+                                            tool_registry=registry, system_instructions=(
+                                                EVIDENCE_FIRST_INVESTIGATOR if self._evidence_first else INVESTIGATOR
+                                            ),
                                             max_output_tokens=meter.grant.output_tokens,
                                             max_input_bytes=meter.grant.input_bytes,
                                             before_request=meter.before_request, observe_usage=meter.observe_usage,
@@ -159,6 +167,8 @@ class ResearchService:
                                         dependencies = Dependencies(
                                             model, ModelPlanner(model), ModelAssessor(model), registry, store,
                                             strict_model_output=meter.grant.experimental,
+                                            evidence_roles=EvidenceFirstModel(model) if self._evidence_first else None,
+                                            phase_policy=self._phase_policy,
                                         )
                                     else:
                                         dependencies = Dependencies(
@@ -204,7 +214,9 @@ class ResearchService:
                     execution["academic_http_accounting"] = (
                         getattr(provider, "academic_http_accounting", None) or {"status": "unavailable"}
                     )
-                    execution.update(meter.summary(), prompt_version=PROMPT_VERSION,
+                    execution.update(meter.summary(), prompt_version=(
+                        EVIDENCE_FIRST_PROMPT_VERSION if self._evidence_first else PROMPT_VERSION
+                    ),
                                      reported_model=model.reported_model if model else None)
                 else:
                     execution.update(provider="scripted", model=None, provider_attempts=0, prompt_version="day06-scripted")

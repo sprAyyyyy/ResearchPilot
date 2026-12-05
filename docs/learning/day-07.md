@@ -190,3 +190,10 @@ and use the sanitized trace to explain why its synthetic retrieval failed.
 Explain why a current eligible list still requires a host-side membership
 check, and why two MCP searches can translate into more than two HTTP
 attempts.
+
+### Day 7E exercise
+
+Use the constructed rotor cases to trace later candidate selection,
+local evidence acquisition and reservation of the final two model calls.
+Distinguish exact evidence ID validation, model-assessed semantic support
+and independent verification of the scientific answer.

@@ -364,3 +364,12 @@ RESEARCHPILOT_LIVE_APPROVED=true RESEARCHPILOT_RUN1B_GENERATION_APPROVED=true \
 The incident reconciliation is dashboard aggregate consistency. It does not
 close the exact per-request billing or live-model validation requirements.
 Keep the release gate closed.
+
+### Day 7E scientific acceptance gate
+
+The two observed live experiments produced no supported scientific
+conclusions. The new workflow remains pending independently adjudicated
+live validation and fresh owner authorization. Use the reviewed
+[scientific validation protocol](demo/day-07e/SCIENTIFIC_VALIDATION_PROTOCOL.md).
+No prospective budget is active. Keep Day 7 pending
+review. The release gate stays closed.

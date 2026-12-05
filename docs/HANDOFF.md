@@ -1035,3 +1035,12 @@ full profile passed 375 tests with zero skips. Both Ruff checks and the CI
 XML gate passed. The full XML retained all 363 baseline cases and added
 12 passing cases. The focused recovery and experimental integration
 command passed 14 cases.
+
+### Day 7E evidence-first preparation
+
+The [evidence-first design](demo/day-07e/EVIDENCE_FIRST_DESIGN.md) records
+the two observed live outcomes, phased retrieval and finalization, and
+the offline verification route. The
+[scientific validation protocol](demo/day-07e/SCIENTIFIC_VALIDATION_PROTOCOL.md)
+defines independent adjudication, a blind question and a proposed future
+grant. No new grant or live run is authorized by this work.
