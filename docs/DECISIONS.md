@@ -220,3 +220,24 @@ leave provider function strict mode unchanged. Preserve controlled stop
 behavior. Export bounded error classifications and count academic HTTP
 attempts at the provider boundary. Retain the original run and suspended
 grant for independent review.
+
+### Day 7D reconciliation and recovery
+
+Record the owner-supplied usage screenshot as
+`dashboard_aggregate_consistent`. It shows four requests, 8,081 tokens,
+USD 0.0051 displayed expenditure and a 34.24% cache-read ratio for
+2026-11-29 through 2026-12-05. Those requests and tokens match Run 1.
+Using approximately 2,688 cached and 5,163 uncached input tokens gives an
+estimated USD 0.00510885 at the published rates. The dashboard was not
+filtered to a single key and supplies neither exact cached token counts
+nor unrounded per-request charges. The original actual-billing field
+remains null. [Published model rates](https://developers.openai.com/api/docs/models/gpt-5.4-mini).
+
+Keep the original USD 2.473728 estimated reservation. Permit one Run 1B
+only after separate approval. Under a SQLite write lock, verify the exact
+incident history and fingerprinted artifacts, archive the original
+database read-only, and append a unique recovery admission. Keep the
+historical grant, status and billing records unchanged. Recovery uses the
+existing attempt audit and model meter under a new run ID. The aggregate
+estimate is USD 4.947456, leaving USD 0.052544 under the original USD 5.00
+ceiling. The admission remains consumed after interruption or failure.

@@ -64,3 +64,8 @@ generation permission. No live run is authorized by this milestone.
 Day 7C investigates the first live failure and hardens retrieval eligibility,
 sanitized tool diagnostics and OpenAlex request accounting offline. The
 original grant remains suspended. See the [Run 1 postmortem](docs/demo/day-07b/RUN1_POSTMORTEM.md).
+
+Day 7D records dashboard aggregate consistency for the failed Run 1 and
+prepares one separately gated Run 1B post-fix validation. The original
+journal and estimated reservation remain intact. No live recovery was
+authorized or attempted.
