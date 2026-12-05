@@ -12,7 +12,10 @@ Overall gate is **blocked** pending Day 7B validation and owner review.
 | Independently verified scientific gold and frozen academic corpus | Blocked | Source and license verification is pending for 15 provisional cases |
 | Real-model tool-selection and report validation | Not yet tested | Requires owner-approved Day 7B and network access |
 | Authorized model metadata and free OpenAlex quota preflight | Passed | Exact snapshot visible and both authenticated GETs returned HTTP 200. See [preflight evidence](demo/day-07b/PREFLIGHT.md). |
-| Project billing and billed-input bound | Blocked | Project-specific pricing, credit and the authoritative maximum billed Chat Completions input remain unresolved. |
+| Controlled experimental authorization engineering | Prepared for review | Local gated operator path with immutable estimates, usage checks and temporary-journal regressions. |
+| Owner billing-risk acceptance | Recorded | Owner confirmed credit and an active USD 5 monthly key limit and accepted residual estimate uncertainty. |
+| Provider billing evidence | Unverified | Account-specific rates and the authoritative maximum billed Chat Completions input remain unverified. |
+| Actual generation authorization | Pending | Separate approval is required for Run 1 and again for Run 2 after review. |
 | Owner scientific and release review | Blocked | Run artifacts and independent source verification required |
 | Tag, publication and public deployment | Not authorized | Local release-candidate preparation only |
 
@@ -32,7 +35,7 @@ and [endpoint reference](https://developers.openai.com/api/reference/resources/c
 | Public question 2 | How do ColBERT and a single-vector dense retriever score document relevance? |
 | Runs and attempts | Two serial runs, one per exact question, at most eight model attempts per run |
 | Per-attempt input and output | 60,000 serialized UTF-8 bytes including messages and schemas, 400,000 input tokens as a planning assumption, at most 2,048 completion tokens |
-| Model estimate and approval | $0.309216 per attempt, $2.473728 per run, $4.947456 for 16 attempts at standard rates without a caching discount. Proposed authorization is $5.00, pending billing verification. |
+| Model estimate and approval | $0.309216 per attempt, $2.473728 per run, $4.947456 for 16 attempts at standard rates without a caching discount. Owner-accepted estimated ceilings are $2.50 per run and $5.00 cumulative. Generation approval is separate. |
 | Other limits | 12 tool attempts, two additional search rounds, 180 s graph deadline, 20 s model request timeout, and no automatic model or OpenAlex retries |
 | OpenAlex | One quota check and at most three search pages per search dispatch. Allow at most 49 API requests per run, 98 total and $0.072 in free daily quota for up to 72 search pages. Lookups and quota checks are free under the verified policy. |
 | Credentials and settings | `OPENAI_API_KEY`, `OPENALEX_API_KEY`, `LLM_PROVIDER=openai`, `LLM_MODEL=gpt-5.4-mini-2026-03-17`; operator-provided immutable question set, dated price, run/attempt limits and cache directory |
@@ -54,7 +57,7 @@ five minutes. Search costs $0.001 per page.
    cache. Recheck deprecation, project access, pricing and free-quota policy.
    Verify the local model without downloads. Any billable compatibility probe
    must count toward the eight attempts or receive a separate approval.
-2. Launch a single loopback process with an injected `AcademicAccess` grant.
+2. Use the one-shot operator entry point with the immutable `AcademicAccess` grant.
    Record the clean revision, settings, cache conditions and the quota
    preflight without credentials. Keep a separate folder for live exploration.
 3. After the first run, review the plan, model-selected tools, actual
@@ -81,13 +84,15 @@ tier can differ. The adapter checks the returned tier and model snapshot.
 limit covers the serialized messages, tool definitions and output schemas.
 It does not establish a bound on provider-added framing or tokenization.
 The 400,000-token context window supports planning. Public documentation does
-not establish that the billed Chat Completions input, including
-provider-added framing, is bounded by that window for this snapshot and tier.
-Project-specific rates and access remain pending. The operator CLI rejects
-both runs while `INPUT_BILLING_BOUND_VERIFIED` is false. Clearing it requires a
-reviewed revision with authoritative billing evidence, in addition to the
-operator attestations. The reported $5 monthly key limit is an additional
-provider-side control and does not establish a per-run ceiling.
+not establish a maximum billed input for this snapshot and tier, including
+provider-added framing. Billing defaults to `unverified` and blocks execution.
+`independently_verified` requires an actual independent verification date.
+`owner_accepted_estimate` requires a separate operator flag, dated risk
+acceptance, confirmed credit, the confirmed monthly key limit and explicit
+Standard global pricing assumptions. No verified-input date is stored for an
+owner-accepted estimate. The $5 monthly key limit is an additional
+provider-side control. Neither it nor the planning estimate establishes an
+absolute per-request or per-run ceiling.
 
 The estimate uses global Standard, one choice, full uncached rates and no
 hosted tools. OpenAlex is accounted for separately. The model page lists a
@@ -97,43 +102,51 @@ applicable rate or tier discrepancy and seek revised authorization.
 [Pricing](https://developers.openai.com/api/docs/pricing).
 
 
-After owner authorization, inject `OPENAI_API_KEY` and `OPENALEX_API_KEY`
-through a trusted operator environment. Configure `LLM_PROVIDER=openai`,
-`LLM_MODEL=gpt-5.4-mini-2026-03-17`, `MAX_MODEL_CALLS=8`, `MAX_TOOL_CALLS=12`,
-`MAX_RESEARCH_RETRIES=2` and `RUN_TIMEOUT_SECONDS=180`. Set
-`RESEARCHPILOT_MINILM_CACHE` to the HF cache root containing the approved
-snapshot, and `RESEARCHPILOT_LIVE_JOURNAL` to one absolute SQLite path in a
-private durable directory outside the checkout. Use the same journal
-for both runs. Set `RESEARCHPILOT_PRICE_VERIFIED_ON`,
-`RESEARCHPILOT_QUOTA_VERIFIED_ON` and
-`RESEARCHPILOT_INPUT_BOUND_VERIFIED_ON` to the actual ISO dates of the
-operator checks. Preserve those dates and the grant terms between runs.
-Set `RESEARCHPILOT_LIVE_APPROVED=true` only after authorization.
-
-From the repository root, after installing the locked full profile, pass the
-Run 1 checklist below. Verify the approved SHA with `git rev-parse HEAD` and
-an empty `git status --porcelain`. Substitute operator-owned persistent
-private paths. Initialize the journal only once following authorization.
+After future owner generation authorization, inject `OPENAI_API_KEY` and
+`OPENALEX_API_KEY` through the trusted environment. Pass the checklist below,
+confirm a fresh separately authorized free-quota preflight, and use one
+private durable journal outside the checkout. The approved revision must be
+clean. Use the actual verification and acceptance dates. Preserve the original
+grant terms between runs. The child checks quota again before model use.
+Keep the verified-input date unset in the experimental workflow.
 
 ```sh
+# Future operator use only. First obtain explicit Run 1 generation approval.
 umask 077
 export LLM_PROVIDER=openai LLM_MODEL=gpt-5.4-mini-2026-03-17
 export MAX_MODEL_CALLS=8 MAX_TOOL_CALLS=12 MAX_RESEARCH_RETRIES=2 RUN_TIMEOUT_SECONDS=180
-export RESEARCHPILOT_MINILM_CACHE=/private/researchpilot/hf
-export RESEARCHPILOT_LIVE_JOURNAL=/private/researchpilot/grant.sqlite3
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+export RESEARCHPILOT_MINILM_CACHE=/workspace/work/day07b-hf
+export RESEARCHPILOT_LIVE_JOURNAL=/private/researchpilot/grant.sqlite3
+export RESEARCHPILOT_APPROVED_REVISION='<owner-reviewed full commit SHA>'
+export RESEARCHPILOT_PRICE_VERIFIED_ON='<actual public-rate verification ISO date>'
+export RESEARCHPILOT_QUOTA_VERIFIED_ON='<actual grant quota verification ISO date>'
+export RESEARCHPILOT_BILLING_BOUND_STATUS=owner_accepted_estimate
+export RESEARCHPILOT_OWNER_RISK_ACCEPTED_ON='<actual owner acceptance ISO date>'
+export RESEARCHPILOT_OWNER_CONFIRMED_CREDIT=true RESEARCHPILOT_OWNER_MONTHLY_KEY_LIMIT_USD=5.00
+export RESEARCHPILOT_PRICING_BASIS=standard_global
+unset RESEARCHPILOT_INPUT_BOUND_VERIFIED_ON
+
+# Once per approved grant. The parent must already exist with private permissions.
 uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
   python -m researchpilot.application.live --initialize-journal
-uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
-  python -m researchpilot.application.live --run 1 --output /private/operator-results/run-1
+
+# A separate explicit generation authorization for ordinal 1.
+RESEARCHPILOT_LIVE_APPROVED=true RESEARCHPILOT_RUN1_GENERATION_APPROVED=true \
+  uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  python -m researchpilot.application.live --run 1 --accept-estimated-billing --output /private/operator-results/run-1
 ```
 
-After reviewing run one and obtaining separate owner approval:
+After reviewing Run 1 and obtaining separate owner approval, use the same
+grant terms and journal and a new private result path. Verify fresh quota
+again before starting. The explicit second-run flag is required.
 
 ```sh
-uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
-  python -m researchpilot.application.live --run 2 --second-run-approved --output /private/operator-results/run-2
+RESEARCHPILOT_LIVE_APPROVED=true \
+  uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  python -m researchpilot.application.live --run 2 --accept-estimated-billing --second-run-approved \
+  --output /private/operator-results/run-2
 ```
 
 Replace the output paths with new directories under an existing private
@@ -158,8 +171,8 @@ Owner options are to seek provider confirmation of an upper bound for the
 exact Chat Completions format, or separately approve a design change to
 Responses with an exact count for each unchanged generation payload.
 The second option requires separate owner approval and verification of
-counting charges and quotas. Day 7B retains Chat Completions and the live
-blocker. No counting or compatibility requests were sent.
+counting charges and quotas. Day 7B retains Chat Completions. No counting
+or compatibility requests were sent.
 
 A fatal academic outcome stops the workflow and suspends the journal.
 The private SQLite journal is the evidence of record for unresolved
@@ -267,14 +280,13 @@ Confirmed authentication, quota or paid-usage risk ends the run immediately.
 
 ### Run 1 authorization checklist
 
-- [ ] Owner approves the exact Run 1 question, model, default tier and monetary terms.
-- [ ] Confirm project access, actual pricing and authoritative billed-input bound.
-- [ ] Review and commit the verified billing-gate change. Confirm a clean checkout.
-- [ ] Confirm approved HTTPS proxy, CA and credential substitution on the intended routes.
-- [ ] Verify the pinned MiniLM hash, CPU load and finite 384-dimensional unit vectors.
-- [ ] Pass separately authorized OpenAlex preflight and record actual verification dates.
-- [ ] Confirm a new private durable journal path outside the repository and fresh private output directory.
-- [ ] Run only ordinal 1 and reconcile its artifacts before any second-run decision.
+- [ ] Review the controlled authorization implementation and approve a clean full commit SHA.
+- [ ] Record explicit experimental risk acceptance and the exact estimated ceilings. Confirm credit, the monthly key limit and that Standard global pricing applies without additional fees.
+- [ ] Obtain separate Run 1 generation authorization for the fixed question, model and tier.
+- [ ] Verify approved proxy and credentials, and the pinned MiniLM hash and offline inference on the execution host.
+- [ ] Pass the separately authorized fresh OpenAlex free-quota preflight.
+- [ ] Confirm a new private durable journal path outside the repository and a fresh private output directory. Preserve the same journal and terms across both runs.
+- [ ] Run only ordinal 1. Reconcile provider charges and review the scientific report before any second-run decision.
 
 ### Run 1 independent scientific review
 

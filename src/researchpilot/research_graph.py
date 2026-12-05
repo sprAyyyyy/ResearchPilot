@@ -101,6 +101,7 @@ class Dependencies:
     assessor: Assessor
     registry: ToolRegistry
     store: ChromaEvidenceStore
+    strict_model_output: bool = False
 
 
 @dataclass(slots=True)
@@ -161,6 +162,8 @@ async def investigator(state: ResearchState, runtime: Runtime[_Context]):
     try:
         reply = await context.dependencies.model.complete(state["messages"])
         if reply.calls:
+            if context.dependencies.strict_model_output and len(reply.calls) != 1:
+                return _stop(state, context, "investigator", "provider_error", started)
             # Bound retained proposals even if an adapter returns an arbitrarily large batch.
             remaining = context.budget.settings.max_tool_calls - context.budget.tool_calls
             if remaining <= 0:
@@ -340,10 +343,13 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
             selected=tuple(key for key in updates.get("selected", state["selected"]) if key != issue.paper_id),
             evidence=tuple(item for item in updates.get("evidence", state["evidence"]) if item.paper_id != issue.paper_id),
         )
+    termination = result.error if result.error in ACADEMIC_FATAL_CODES else None
+    if deps.strict_model_output and result.error in {"invalid_arguments", "unknown_tool"}:
+        termination = "provider_error"
     return _record(
         state, context, "tool_execution", issue.status if issue is not None else result.error or "ok", started,
         tool=name, ids=tuple(item.evidence_id for item in verified),
-        termination=result.error if result.error in ACADEMIC_FATAL_CODES else None,
+        termination=termination,
         pending=tuple(remaining), search_history=history,
         observations=(*state["observations"], result), messages=(*state["messages"], result),
         errors=(*state["errors"], result.error) if result.error else state["errors"], **updates,

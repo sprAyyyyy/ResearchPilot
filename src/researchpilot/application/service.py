@@ -96,14 +96,16 @@ class ResearchService:
 
     @property
     def academic_enabled(self) -> bool:
-        return self._academic is not None
+        return self._academic is not None and not self._academic.approval.experimental
 
-    async def research(self, request: ResearchRequest, mode: Mode) -> StoredRun:
+    async def research(self, request: ResearchRequest, mode: Mode, *, operator_run: bool = False) -> StoredRun:
         if mode not in ("normal", "research", "partial", "academic"):
             raise ValueError("Unknown research mode")
         academic = self._academic if mode == "academic" else None
         if mode == "academic" and academic is None:
             raise AcademicUnavailable("academic_disabled")
+        if academic is not None and academic.approval.experimental and not operator_run:
+            raise AcademicUnavailable("academic_experimental_operator_required")
         if self._slots.locked():
             raise CapacityReached
         # The uncontended acquisition has no suspension point on this event loop.
@@ -123,7 +125,7 @@ class ResearchService:
                     try:
                         async with local_work_scope():
                             if academic:
-                                meter = academic.reserve(request.question, run_id=run_id)
+                                meter = academic.reserve(request.question, run_id=run_id, operator_run=operator_run)
                                 if environ.get("OPENALEX_API_KEY", "").strip() != academic.settings.openalex_api_key:
                                     raise AcademicUnavailable("academic_credentials_required")
                                 try:
@@ -156,6 +158,7 @@ class ResearchService:
                                         )
                                         dependencies = Dependencies(
                                             model, ModelPlanner(model), ModelAssessor(model), registry, store,
+                                            strict_model_output=meter.grant.experimental,
                                         )
                                     else:
                                         dependencies = Dependencies(
@@ -205,7 +208,12 @@ class ResearchService:
                 run = replace(run, report=replace(run.report, execution=execution))
                 result = StoredRun(run_id, mode, run, provider.trace, elapsed_ms)
                 if meter:
-                    if run.report.termination in ACADEMIC_FATAL_CODES:
+                    if run.report.termination in ACADEMIC_FATAL_CODES or (
+                        meter.grant.experimental and run.report.termination in {
+                            "provider_error", "invalid_plan", "invalid_assessment", "duplicate_call_id",
+                            "deadline", "recursion_limit",
+                        }
+                    ):
                         meter.reject_configuration()
                     reason = "audit_failure" if meter.audit_failed else run.report.termination
                     academic.finish_run(run_id, run.report.status, reason, locked=meter.bound_exceeded or meter.audit_failed)
@@ -219,7 +227,7 @@ class ResearchService:
                         academic.finish_run(
                             run_id, "cancelled" if cancelled else "failed",
                             "cancelled" if cancelled else "service_failure",
-                            locked=meter.bound_exceeded or meter.audit_failed,
+                            locked=meter.grant.experimental or meter.bound_exceeded or meter.audit_failed,
                         )
                     except AcademicUnavailable:
                         if not cancelled:

@@ -15,6 +15,13 @@ from ..config import Settings
 from ..providers import ProviderError
 
 APPROVED_MODEL = "gpt-5.4-mini-2026-03-17"
+QUESTIONS = (
+    "Which original paper introduced reciprocal rank fusion?",
+    "How do ColBERT and a single-vector dense retriever score document relevance?",
+)
+STANDARD_RATES = (Decimal("0.75"), Decimal("4.50"))
+EXPERIMENTAL_RUN_LIMIT = Decimal("2.50")
+EXPERIMENTAL_TOTAL_LIMIT = Decimal("5.00")
 PRICING_URL = "https://developers.openai.com/api/docs/models/gpt-5.4-mini"
 
 
@@ -36,6 +43,15 @@ class Price:
 
 
 @dataclass(frozen=True, slots=True)
+class BillingAuthorization:
+    status: str = "unverified"
+    risk_accepted_on: date | None = None
+    credit_confirmed: bool = False
+    monthly_key_limit_usd: Decimal | None = None
+    pricing_basis: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class LiveApproval:
     provider: str
     model: str
@@ -50,6 +66,44 @@ class LiveApproval:
     openalex_quota_verified_on: date | None
     openalex_requests_per_run: int
     input_bound_verified_on: date | None = None
+    billing: BillingAuthorization | None = None
+    per_run_budget_usd: Decimal | None = None
+
+    @property
+    def billing_status(self) -> str:
+        if self.billing is not None:
+            return self.billing.status
+        # The original Python API supplies independent evidence through this date.
+        return "independently_verified" if self.input_bound_verified_on else "unverified"
+
+    @property
+    def experimental(self) -> bool:
+        return self.billing_status == "owner_accepted_estimate"
+
+    def billing_metadata(self, price: Price) -> dict:
+        billing = self.billing or BillingAuthorization()
+        return {
+            "billing_bound_status": self.billing_status,
+            "input_bound_verified_on": self.input_bound_verified_on.isoformat() if self.input_bound_verified_on else None,
+            "owner_risk_accepted_on": billing.risk_accepted_on.isoformat() if billing.risk_accepted_on else None,
+            "owner_confirmed_available_credit": billing.credit_confirmed,
+            "owner_confirmed_monthly_key_limit_usd": (
+                str(billing.monthly_key_limit_usd) if billing.monthly_key_limit_usd is not None else None
+            ),
+            "pricing_basis": billing.pricing_basis,
+            "price_source": price.source,
+            "price_verified_on": price.verified_on.isoformat(),
+            "input_usd_per_million": str(price.input_per_million),
+            "output_usd_per_million": str(price.output_per_million),
+            "model": self.model,
+            "service_tier": price.service_tier,
+            "input_token_assumption": self.input_token_bound,
+            "max_completion_tokens": self.output_tokens,
+            "per_run_estimated_ceiling_usd": (
+                str(self.per_run_budget_usd) if self.per_run_budget_usd is not None else None
+            ),
+            "aggregate_estimated_ceiling_usd": str(self.budget_usd),
+        }
 
 
 class AcademicAccess:
@@ -86,10 +140,10 @@ class AcademicAccess:
         terms = [
             grant.provider, grant.model, sorted(grant.questions), grant.max_runs,
             grant.attempts_per_run, grant.input_bytes, grant.input_token_bound, grant.output_tokens,
-            str(grant.budget_usd), str(price.input_per_million), str(price.output_per_million), price.service_tier,
-            price.verified_on.isoformat(), grant.openalex_quota_verified_on.isoformat(),
-            grant.input_bound_verified_on.isoformat(), grant.openalex_requests_per_run,
+            grant.billing_metadata(price), grant.openalex_quota_verified_on.isoformat(), grant.openalex_requests_per_run,
+            list(QUESTIONS) if grant.experimental else None,
             self.settings.max_model_calls, self.settings.max_tool_calls, self.settings.max_research_retries,
+            self.settings.run_timeout_seconds,
         ]
         return hashlib.sha256(json.dumps(terms, ensure_ascii=False).encode()).hexdigest()
 
@@ -109,7 +163,42 @@ class AcademicAccess:
             )
         """)
 
-    def reserve(self, question: str, *, run_id: str | None = None) -> "ModelMeter":
+    def _validate_billing(self, question: str, price: Price, *, operator_run: bool) -> None:
+        grant = self.approval
+        billing = grant.billing
+        if grant.experimental:
+            if not operator_run:
+                raise AcademicUnavailable("academic_experimental_operator_required")
+            if (
+                grant.input_bound_verified_on is not None
+                or billing.risk_accepted_on is None
+                or not date.min < billing.risk_accepted_on <= date.today()
+                or billing.credit_confirmed is not True
+                or billing.monthly_key_limit_usd != EXPERIMENTAL_TOTAL_LIMIT
+                or billing.pricing_basis != "standard_global"
+                or (price.input_per_million, price.output_per_million) != STANDARD_RATES
+                or not grant.budget_usd.is_finite() or not 0 < grant.budget_usd <= EXPERIMENTAL_TOTAL_LIMIT
+                or grant.per_run_budget_usd is None or not grant.per_run_budget_usd.is_finite()
+                or not 0 < grant.per_run_budget_usd <= EXPERIMENTAL_RUN_LIMIT
+                or (grant.max_runs, grant.attempts_per_run, grant.input_bytes, grant.input_token_bound,
+                    grant.output_tokens, grant.openalex_requests_per_run) != (2, 8, 60_000, 400_000, 2048, 49)
+                or (self.settings.max_model_calls, self.settings.max_tool_calls, self.settings.max_research_retries,
+                    self.settings.run_timeout_seconds) != (8, 12, 2, 180)
+            ):
+                raise AcademicUnavailable("academic_experimental_terms_invalid")
+            if (
+                self.expected_run not in (1, 2) or grant.questions != frozenset(QUESTIONS)
+                or question != QUESTIONS[self.expected_run - 1]
+            ):
+                raise AcademicUnavailable("academic_unexpected_run")
+        elif (
+            grant.billing_status != "independently_verified" or grant.input_bound_verified_on is None
+            or not date.min < grant.input_bound_verified_on <= date.today()
+            or (billing is not None and billing != BillingAuthorization("independently_verified"))
+        ):
+            raise AcademicUnavailable("academic_input_bound_unverified")
+
+    def reserve(self, question: str, *, run_id: str | None = None, operator_run: bool = False) -> "ModelMeter":
         grant = self.approval
         price = grant.price
         if price is None or price.model != grant.model or price.source != PRICING_URL or price.service_tier != "default" or not (
@@ -132,12 +221,15 @@ class AcademicAccess:
             raise AcademicUnavailable("academic_authorization_invalid")
         if not self.settings.openai_api_key or not self.settings.openalex_api_key:
             raise AcademicUnavailable("academic_credentials_required")
-        if grant.input_bound_verified_on is None or not date.min < grant.input_bound_verified_on <= date.today():
-            raise AcademicUnavailable("academic_input_bound_unverified")
+        self._validate_billing(question, price, operator_run=operator_run)
         pending_cost = price.cost(grant.input_token_bound, grant.output_tokens)
         reserve = pending_cost * grant.attempts_per_run
         run_id = run_id or uuid4().hex
-        if not grant.budget_usd.is_finite():
+        if not grant.budget_usd.is_finite() or (
+            grant.per_run_budget_usd is not None and (
+                not grant.per_run_budget_usd.is_finite() or reserve > grant.per_run_budget_usd
+            )
+        ):
             raise AcademicUnavailable("academic_budget_insufficient")
         try:
             with closing(self._connect()) as connection, connection:
@@ -163,6 +255,17 @@ class AcademicAccess:
                 if new_reserve > grant.budget_usd:
                     raise AcademicUnavailable("academic_budget_insufficient")
                 self._audit_schema(connection)
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS billing_audit (
+                        authorization_id TEXT PRIMARY KEY, provenance TEXT NOT NULL
+                    )
+                """)
+                provenance = json.dumps(grant.billing_metadata(price), sort_keys=True)
+                connection.execute("INSERT OR IGNORE INTO billing_audit VALUES (?, ?)", (terms, provenance))
+                if connection.execute(
+                    "SELECT provenance FROM billing_audit WHERE authorization_id=?", (terms,),
+                ).fetchone() != (provenance,):
+                    raise AcademicUnavailable("academic_authorization_changed")
                 connection.execute(
                     "INSERT INTO run_audit VALUES (?, ?, ?, ?, 'unresolved', NULL)",
                     (run_id, terms, runs + 1, str(reserve)),
@@ -249,6 +352,8 @@ class ModelMeter:
         self.audit_failed = False
 
     def before_request(self) -> None:
+        if self.audit_failed:
+            raise ProviderError("Model audit unavailable")
         if self.bound_exceeded or self.attempts >= self.grant.attempts_per_run:
             raise ProviderError("Model authorization limit")
         if self._access:
@@ -268,15 +373,18 @@ class ModelMeter:
     def finish_attempt(self, status: str) -> None:
         if self._access:
             self._audit(self._access.record_attempt, self.run_id, self.attempts, status)
+        if self.grant.experimental and status != "response":
+            self.reject_configuration()
 
     def observe_usage(self, usage: object) -> None:
-        if not isinstance(usage, dict):
-            return
-        counts = tuple(usage.get(key) for key in ("prompt_tokens", "completion_tokens", "total_tokens"))
-        if any(type(value) is not int or not 0 <= value <= 2**53 for value in counts):
-            return
-        prompt, completion, total = counts
-        if total != prompt + completion:
+        fields = usage if isinstance(usage, dict) else {}
+        prompt, completion, total = counts = tuple(
+            fields.get(key) for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        )
+        if any(type(value) is not int or not 0 <= value <= 2**53 for value in counts) or total != prompt + completion:
+            if self.grant.experimental:
+                self.reject_configuration()
+                raise ProviderError("Model usage unavailable or invalid")
             return
         if self._access:
             self._audit(self._access.record_usage, self.run_id, self.attempts, prompt, completion)
@@ -289,8 +397,8 @@ class ModelMeter:
 
     def reject_configuration(self) -> None:
         self.bound_exceeded = True
-        if self._suspend:
-            self._suspend()
+        if self._suspend and not self.audit_failed:
+            self._audit(self._suspend)
 
     def summary(self) -> dict:
         unknown = self.attempts - self.reported_attempts
@@ -299,12 +407,17 @@ class ModelMeter:
             reported + unknown * self.price.cost(self.grant.input_token_bound, self.grant.output_tokens)
         )
         return {
-            "provider": "openai", "model": self.grant.model,
+            **self.grant.billing_metadata(self.price),
+            "provider": "openai",
+            "reserved_estimated_usd": str(
+                self.price.cost(self.grant.input_token_bound, self.grant.output_tokens) * self.grant.attempts_per_run
+            ),
+            "unknown_usage_attempts": unknown,
             "provider_attempts": self.attempts, "attempts_with_usage": self.reported_attempts,
             "reported_input_tokens": self.prompt_tokens if self.reported_attempts else None,
             "reported_output_tokens": self.completion_tokens if self.reported_attempts else None,
             "estimated_usd": str(conservative),
-            "cost_basis": "Uncached token rates; missing usage charged at the authorized per-attempt estimate.",
-            "service_tier": self.price.service_tier, "price_source": self.price.source, "price_verified_on": self.price.verified_on.isoformat(),
+            "cost_basis": "Uncached token rates; missing usage estimated at the authorized per-attempt estimate.",
             "actual_billed_usd": None,
+            "actual_billed_cost_status": "unavailable_pending_provider_reconciliation",
         }

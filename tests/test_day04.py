@@ -671,6 +671,20 @@ def test_mcp_retraction_status_is_bound_to_the_requested_singleton():
     reason="requires the full application profile",
 )
 def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path):
+    _academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path)
+
+
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
+    reason="requires the full application profile",
+)
+@pytest.mark.parametrize("bad_usage", [False, True])
+def test_experimental_model_stdio_chroma_application(monkeypatch, tmp_path, bad_usage):
+    peer = _start_academic_peer(monkeypatch, tmp_path, "review_experimental")
+    _academic_model_stdio_chroma_application(peer, tmp_path, experimental=True, bad_usage=bad_usage)
+
+
+def _academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path, *, experimental=False, bad_usage=False):
     from datetime import date
     from decimal import Decimal
 
@@ -679,6 +693,9 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
 
     from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, LiveApproval, Price
     from researchpilot.application.api import create_app
+    from researchpilot.application.academic import QUESTIONS, BillingAuthorization
+    from researchpilot.application.export import markdown
+    from researchpilot.application.live import _proposed_grant
     from researchpilot.application.service import ResearchService
 
     question = "What retrieval result does this public mock abstract establish?"
@@ -691,6 +708,16 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
         "LLM_PROVIDER": "openai", "LLM_MODEL": model, "OPENAI_API_KEY": "model-placeholder",
         "OPENALEX_API_KEY": "mock-key", "MAX_RESEARCH_RETRIES": "0",
     })
+    if experimental:
+        question = QUESTIONS[0]
+        grant = _proposed_grant(
+            today, today, None, BillingAuthorization("owner_accepted_estimate", today, True, Decimal("5.00"),
+                                                    "standard_global"),
+        )
+        settings = load_settings({
+            "LLM_PROVIDER": "openai", "LLM_MODEL": model, "OPENAI_API_KEY": "model-placeholder",
+            "OPENALEX_API_KEY": "mock-key",
+        })
     turns = []
 
     def respond(request):
@@ -723,7 +750,9 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
                 {"subquestion_id": "q1", "text": evidence[0]["excerpt"], "assessment": "supported",
                  "evidence_ids": [evidence[0]["evidence_id"]]},
                 {"subquestion_id": "q2", "text": "No result is described.", "assessment": "insufficient",
-                 "evidence_ids": []},
+                 "evidence_ids": []} if not experimental else
+                {"subquestion_id": "q2", "text": evidence[0]["excerpt"], "assessment": "supported",
+                 "evidence_ids": [evidence[0]["evidence_id"]]},
             ]})
         message = {"role": "assistant", "content": None if call else reply}
         if call:
@@ -732,7 +761,8 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
                 "function": {"name": call[0], "arguments": json.dumps(call[1])},
             }]
         return httpx.Response(200, json={
-            "model": model, "service_tier": "default", "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
+            "model": model, "service_tier": "default", "usage": None if bad_usage and stage == 1 else
+            {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
             "choices": [{"finish_reason": "tool_calls" if call else "stop", "message": message}],
         })
 
@@ -744,9 +774,30 @@ def test_academic_model_stdio_chroma_application(academic_abstract_peer, tmp_pat
     journal = tmp_path / "grant.sqlite3"
     AcademicAccess.initialize_journal(journal)
     service = ResearchService(
-        academic=AcademicAccess(grant, settings, tmp_path, journal=journal), embedding_factory=lambda _: FakeEmbedding(),
+        academic=AcademicAccess(grant, settings, tmp_path, journal=journal, expected_run=1 if experimental else None),
+        embedding_factory=lambda _: FakeEmbedding(),
         model_transport=httpx.MockTransport(respond),
     )
+    if experimental:
+        with TestClient(create_app(service)) as client:
+            rejected = client.post("/research", json={"question": question, "mode": "academic"})
+            assert rejected.json()["error"]["code"] == "academic_experimental_operator_required"
+        run = asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
+        report = run.run.report
+        meta = json.loads(report.to_json())["execution"]
+        assert meta["billing_bound_status"] == "owner_accepted_estimate"
+        assert meta["input_bound_verified_on"] is None
+        assert meta["reserved_estimated_usd"] == "2.473728"
+        assert meta["per_run_estimated_ceiling_usd"] == "2.50"
+        assert meta["aggregate_estimated_ceiling_usd"] == "5.00"
+        assert meta["actual_billed_usd"] is None
+        assert meta["unknown_usage_attempts"] == int(bad_usage)
+        assert b'"actual_billed_usd": null' in markdown(run)
+        assert b'"billing_bound_status": "owner_accepted_estimate"' in markdown(run)
+        assert turns == list(range(2 if bad_usage else 5))
+        assert academic_abstract_peer.read_text().splitlines() == (["/rate-limit"] if bad_usage else ["/rate-limit", "/rate-limit", "/works"])
+        assert report.termination == ("provider_error" if bad_usage else "sufficient")
+        return
     with TestClient(create_app(service)) as client:
         response = client.post("/research", json={"question": question, "mode": "academic"})
         assert response.status_code == 200
