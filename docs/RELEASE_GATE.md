@@ -315,3 +315,52 @@ Run 1 ended at a rejected retrieval call without accepted evidence.
 do not close the live-model, scientific review or billing gates. The
 original authorization remains suspended. An offline fix grants no
 additional execution authority.
+
+### Future Run 1B operator workflow
+
+Run 1 is finished and suspended. Day 7D prepares offline recovery only.
+The sole recovery question is “Which original paper introduced reciprocal
+rank fusion?” with `academic-v2` and the Day 7C tool contract. ColBERT
+remains outside this authorization. The capped recovery keeps the original
+USD 2.473728 reserved and adds at most USD 2.473728 once, within USD 2.50
+per recovery and USD 5.00 cumulative.
+
+Before any recovery, complete independent review, approve a clean
+execution revision and obtain explicit new generation authorization for
+Run 1B. On execution day, independently confirm the pinned model and
+Standard global rates, existing credit and key limit, and complete a
+separately authorized free OpenAlex quota check. Both pricing and quota
+verification dates must match the current Pacific date. Use the already
+verified local MiniLM cache. The CLI requires the original private
+journal at the fixed path and a new result directory under a private
+parent. The journal is extended in place only after integrity checks and
+a read-only archival snapshot. Keep that snapshot for audit. Never run
+`--initialize-journal`, restore the archive over the authoritative journal,
+or repeat an admitted recovery.
+
+```sh
+# Future authorized execution only. Use actual verified dates and approved SHA.
+umask 077
+export LLM_PROVIDER=openai LLM_MODEL=gpt-5.4-mini-2026-03-17
+export MAX_MODEL_CALLS=8 MAX_TOOL_CALLS=12 MAX_RESEARCH_RETRIES=2 RUN_TIMEOUT_SECONDS=180
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
+export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+export RESEARCHPILOT_LIVE_JOURNAL=/workspace/shared/researchpilot-day07b/grant.sqlite3
+export RESEARCHPILOT_MINILM_CACHE=/workspace/work/day07b-hf
+export RESEARCHPILOT_APPROVED_REVISION='<approved clean execution SHA>'
+export RESEARCHPILOT_PRICE_VERIFIED_ON='<actual same-day Pacific price verification ISO date>'
+export RESEARCHPILOT_QUOTA_VERIFIED_ON='<actual same-day Pacific quota verification ISO date>'
+export RESEARCHPILOT_BILLING_BOUND_STATUS=owner_accepted_estimate
+export RESEARCHPILOT_OWNER_RISK_ACCEPTED_ON=2026-12-04
+export RESEARCHPILOT_OWNER_CONFIRMED_CREDIT=true RESEARCHPILOT_OWNER_MONTHLY_KEY_LIMIT_USD=5.00
+export RESEARCHPILOT_PRICING_BASIS=standard_global
+unset RESEARCHPILOT_INPUT_BOUND_VERIFIED_ON
+RESEARCHPILOT_LIVE_APPROVED=true RESEARCHPILOT_RUN1B_GENERATION_APPROVED=true \
+  uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
+  python -m researchpilot.application.live --recover-run-1 --accept-estimated-billing \
+  --output /workspace/shared/researchpilot-day07b/run-1b
+```
+
+The incident reconciliation is dashboard aggregate consistency. It does not
+close the exact per-request billing or live-model validation requirements.
+Keep the release gate closed.

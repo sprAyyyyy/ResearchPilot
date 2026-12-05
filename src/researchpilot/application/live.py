@@ -17,6 +17,7 @@ from .academic import (
     AcademicAccess, AcademicUnavailable, BillingAuthorization, LiveApproval, Price,
 )
 from .export import markdown
+from .recovery import ORIGINAL_JOURNAL, Run1RecoveryAccess
 from .service import ResearchService
 
 _WEIGHT_SHA256 = "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db"
@@ -91,6 +92,7 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--initialize-journal", action="store_true")
     action.add_argument("--run", type=int, choices=(1, 2))
+    action.add_argument("--recover-run-1", action="store_true")
     parser.add_argument("--second-run-approved", action="store_true")
     parser.add_argument("--accept-estimated-billing", action="store_true")
     parser.add_argument("--output", type=Path)
@@ -100,6 +102,12 @@ def main() -> None:
         if args.initialize_journal:
             AcademicAccess.initialize_journal(journal)
             return
+        if args.recover_run_1 and (
+            os.environ.get("RESEARCHPILOT_RUN1B_GENERATION_APPROVED") != "true"
+            or os.environ.get("RESEARCHPILOT_LIVE_APPROVED") != "true"
+            or journal != ORIGINAL_JOURNAL or journal.resolve() != ORIGINAL_JOURNAL
+        ):
+            raise AcademicUnavailable("academic_recovery_approval_required")
         billing, bound_date = _billing_authorization(args.accept_estimated_billing)
         settings = load_settings()
         if (
@@ -116,21 +124,28 @@ def main() -> None:
         quota_date = date.fromisoformat(os.environ["RESEARCHPILOT_QUOTA_VERIFIED_ON"])
         approval = _proposed_grant(pricing_date, quota_date, bound_date, billing)
         cache = Path(os.environ["RESEARCHPILOT_MINILM_CACHE"])
+        if args.recover_run_1 and not approval.experimental:
+            raise AcademicUnavailable("academic_recovery_terms_invalid")
         if approval.experimental:
             _verify_experimental_prerequisites(journal, args.output, cache)
-        access = AcademicAccess(
-            approval, settings, cache, journal=journal,
-            second_run_approved=args.second_run_approved, expected_run=args.run,
-        )
+        if args.recover_run_1:
+            access = Run1RecoveryAccess(approval, settings, cache, journal=journal, recovery_approved=True)
+            ordinal = 1
+        else:
+            access = AcademicAccess(
+                approval, settings, cache, journal=journal,
+                second_run_approved=args.second_run_approved, expected_run=args.run,
+            )
+            ordinal = args.run
         args.output.mkdir(mode=0o700, parents=False, exist_ok=False)
         try:
             result = asyncio.run(ResearchService(academic=access).research(
-                ResearchRequest(QUESTIONS[args.run - 1]), "academic", operator_run=True,
+                ResearchRequest(QUESTIONS[ordinal - 1]), "academic", operator_run=True,
             ))
         except (Exception, KeyboardInterrupt) as exc:
             try:
                 (args.output / "failure.json").write_text(json.dumps({
-                    "operator_run": args.run,
+                    "operator_run": "1B" if args.recover_run_1 else args.run,
                     "status": "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed",
                     "reason": str(exc) if isinstance(exc, AcademicUnavailable) else "service_failure",
                 }) + "\n", encoding="utf-8")

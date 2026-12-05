@@ -692,7 +692,30 @@ def test_experimental_model_stdio_chroma_application(monkeypatch, tmp_path, bad_
     _academic_model_stdio_chroma_application(peer, tmp_path, experimental=True, bad_usage=bad_usage)
 
 
-def _academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path, *, experimental=False, bad_usage=False):
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
+    reason="requires the full application profile",
+)
+def test_recovery_uses_day07c_application_workflow(monkeypatch, tmp_path, recovery_incident_factory):
+    journal, access, original = recovery_incident_factory(paper_key="mock-key")
+    pid = original._terms(original.approval.price)
+    peer = _start_academic_peer(monkeypatch, tmp_path, "review_experimental")
+    _academic_model_stdio_chroma_application(peer, tmp_path, experimental=True, recovery_access=access())
+
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(journal)) as db:
+        assert db.execute("SELECT terms,runs,reserved,active,suspended FROM approval").fetchall() == [
+            (pid, 1, "2.473728", 1, 1),
+        ]
+        assert db.execute("SELECT status FROM run_audit").fetchall() == [("failed",)]
+        assert db.execute("SELECT status FROM run1_recovery_audit").fetchall() == [("complete",)]
+
+
+def _academic_model_stdio_chroma_application(
+    academic_abstract_peer, tmp_path, *, experimental=False, bad_usage=False, recovery_access=None,
+):
     from datetime import date
     from decimal import Decimal
 
@@ -782,10 +805,14 @@ def _academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path, *
         assert disabled.status_code == 422
         assert disabled.headers["X-ResearchPilot-Reason"] == "academic_disabled"
 
-    journal = tmp_path / "grant.sqlite3"
-    AcademicAccess.initialize_journal(journal)
+    if recovery_access is None:
+        journal = tmp_path / "grant.sqlite3"
+        AcademicAccess.initialize_journal(journal)
+        access = AcademicAccess(grant, settings, tmp_path, journal=journal, expected_run=1 if experimental else None)
+    else:
+        access = recovery_access
     service = ResearchService(
-        academic=AcademicAccess(grant, settings, tmp_path, journal=journal, expected_run=1 if experimental else None),
+        academic=access,
         embedding_factory=lambda _: FakeEmbedding(),
         model_transport=httpx.MockTransport(respond),
     )
@@ -793,6 +820,9 @@ def _academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path, *
         with TestClient(create_app(service)) as client:
             rejected = client.post("/research", json={"question": question, "mode": "academic"})
             assert rejected.json()["error"]["code"] == "academic_experimental_operator_required"
+            if recovery_access is not None:
+                forged = client.post("/research", json={"question": question, "mode": "academic", "operator_run": True})
+                assert forged.status_code == 422
         run = asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
         report = run.run.report
         meta = json.loads(report.to_json())["execution"]
@@ -802,6 +832,9 @@ def _academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path, *
         assert meta["per_run_estimated_ceiling_usd"] == "2.50"
         assert meta["aggregate_estimated_ceiling_usd"] == "5.00"
         assert meta["actual_billed_usd"] is None
+        if recovery_access is not None:
+            assert meta["recovery"]["aggregate_reserved_usd"] == "4.947456"
+            assert meta["recovery"]["original_reconciliation"]["status"] == "dashboard_aggregate_consistent"
         assert meta["unknown_usage_attempts"] == int(bad_usage)
         accounting = meta["academic_http_accounting"]
         assert accounting["status"] == "recorded"

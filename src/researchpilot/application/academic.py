@@ -198,7 +198,7 @@ class AcademicAccess:
         ):
             raise AcademicUnavailable("academic_input_bound_unverified")
 
-    def reserve(self, question: str, *, run_id: str | None = None, operator_run: bool = False) -> "ModelMeter":
+    def _validate_reservation(self, question: str, *, operator_run: bool) -> tuple[Price, Decimal]:
         grant = self.approval
         price = grant.price
         if price is None or price.model != grant.model or price.source != PRICING_URL or price.service_tier != "default" or not (
@@ -224,13 +224,18 @@ class AcademicAccess:
         self._validate_billing(question, price, operator_run=operator_run)
         pending_cost = price.cost(grant.input_token_bound, grant.output_tokens)
         reserve = pending_cost * grant.attempts_per_run
-        run_id = run_id or uuid4().hex
         if not grant.budget_usd.is_finite() or (
             grant.per_run_budget_usd is not None and (
                 not grant.per_run_budget_usd.is_finite() or reserve > grant.per_run_budget_usd
             )
         ):
             raise AcademicUnavailable("academic_budget_insufficient")
+        return price, reserve
+
+    def reserve(self, question: str, *, run_id: str | None = None, operator_run: bool = False) -> "ModelMeter":
+        grant = self.approval
+        price, reserve = self._validate_reservation(question, operator_run=operator_run)
+        run_id = run_id or uuid4().hex
         try:
             with closing(self._connect()) as connection, connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -337,7 +342,7 @@ class AcademicAccess:
 class ModelMeter:
     def __init__(
         self, grant: LiveApproval, price: Price, suspend: Callable[[], None] | None = None,
-        *, access: AcademicAccess | None = None, run_id: str | None = None,
+        *, access: AcademicAccess | None = None, run_id: str | None = None, recovery: dict | None = None,
     ) -> None:
         self.grant = grant
         self.price = price
@@ -350,6 +355,7 @@ class ModelMeter:
         self._access = access
         self.run_id = run_id
         self.audit_failed = False
+        self._recovery = recovery
 
     def before_request(self) -> None:
         if self.audit_failed:
@@ -408,6 +414,7 @@ class ModelMeter:
         )
         return {
             **self.grant.billing_metadata(self.price),
+            **({"recovery": self._recovery} if self._recovery is not None else {}),
             "provider": "openai",
             "reserved_estimated_usd": str(
                 self.price.cost(self.grant.input_token_bound, self.grant.output_tokens) * self.grant.attempts_per_run

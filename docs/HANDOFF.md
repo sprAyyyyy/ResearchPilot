@@ -1013,3 +1013,25 @@ The manifest refreshes the tracked tool implementation hash.
 Keep the original journal and reports private and immutable. A future live
 run requires separately reviewed recovery and authorization after provider
 billing reconciliation.
+
+### Day 7D controlled recovery preparation
+
+Dashboard evidence is aggregate-consistent with the original failed run.
+The original artifact hashes and suspended journal were verified in
+read-only mode. The screenshot values and prices support a cache-adjusted
+estimate. Exact request-level billing remains unverified.
+
+`application/recovery.py` admits a single fixed incident through the
+reviewed operator entry point, using the original authoritative journal.
+It checks the original billing and attempt rows, the failed and suspended
+state, current pricing/quota attestations, and the fixed research settings.
+It archives the exact original database with read-only permissions before
+committing the recovery admission. Historical records stay unchanged.
+Offline tests use synthetic journals and mocked HTTP. See the
+[conditional operator workflow](RELEASE_GATE.md#future-run-1b-operator-workflow).
+
+The locked lightweight profile passed 189 tests with 55 skips. The locked
+full profile passed 375 tests with zero skips. Both Ruff checks and the CI
+XML gate passed. The full XML retained all 363 baseline cases and added
+12 passing cases. The focused recovery and experimental integration
+command passed 14 cases.
