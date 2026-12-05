@@ -180,3 +180,22 @@
 - D046 (Day 7A independent review): Never treat an imported bundle's ledger
   assertion as attestation. Score internal consistency, trusted runtime
   attestation and independent source-snapshot verification separately.
+
+## Day 7B live preparation
+
+Keep Chat Completions and the exact model snapshot. The public 400,000-token
+context window supports planning the proposed $5 grant. Require a reviewed
+billing-gate change backed by authoritative billed-input evidence. Preserve
+dated attestations, owner approval and immutable SQLite accounting.
+
+Academic HTTPS clients explicitly use the trusted operator's HTTPS proxy
+and CA settings with HTTPX automatic environment handling disabled. Keep
+fixed provider destinations and pass only the relevant transport settings
+and OpenAlex binding to the academic MCP child. Live substitution and
+connectivity remain subject to authorized checks.
+
+The authorized preflight established authenticated proxy/TLS connectivity
+for the two read-only routes and exact model metadata visibility. Keep
+these results separate from generation permissions, project billing and
+the billed-input limit. The verified MiniLM cache is local operational
+evidence. Keep pretrained weights and live preflight out of ordinary CI.

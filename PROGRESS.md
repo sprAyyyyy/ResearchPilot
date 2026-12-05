@@ -44,3 +44,14 @@ The Day 7B input-token bound and account-specific rate remain unverified.
 Independent review reverified 148 lightweight tests with 51 skips and
 324 full-profile tests with zero skips. The previous development scores
 remain archived, and the revised provenance bundle is tracked separately.
+
+Day 7B prepares the $5 planning grant on merged Day 7A baseline
+`cd36dd58d1160e9912026df9510ae917a2fb0b1e`. The live entry point remains
+blocked pending authoritative input billing evidence, project verification,
+the pinned MiniLM cache and owner authorization. See the
+[operator checklist](docs/RELEASE_GATE.md#run-1-authorization-checklist).
+
+Day 7B authorized preflight succeeded for exact OpenAI model metadata, the
+free OpenAlex quota and pinned pretrained MiniLM CPU/Chroma inference.
+[Measured preflight evidence](docs/demo/day-07b/PREFLIGHT.md) records the
+requests and remaining billing blocker. No live research ran.

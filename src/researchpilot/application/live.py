@@ -14,10 +14,20 @@ from .academic import APPROVED_MODEL, AcademicAccess, AcademicUnavailable, LiveA
 from .export import markdown
 from .service import ResearchService
 
+# A dated operator attestation alone cannot clear the unresolved billing assumption.
+INPUT_BILLING_BOUND_VERIFIED = False
 QUESTIONS = (
     "Which original paper introduced reciprocal rank fusion?",
     "How do ColBERT and a single-vector dense retriever score document relevance?",
 )
+
+
+def _proposed_grant(pricing_date: date, quota_date: date, bound_date: date) -> LiveApproval:
+    price = Price(APPROVED_MODEL, Decimal("0.75"), Decimal("4.50"), pricing_date)
+    return LiveApproval(
+        "openai", APPROVED_MODEL, frozenset(QUESTIONS), 2, 8, 60_000, 400_000, 2048,
+        Decimal("5.00"), price, quota_date, 49, bound_date,
+    )
 
 
 def main() -> None:
@@ -33,22 +43,21 @@ def main() -> None:
         if args.initialize_journal:
             AcademicAccess.initialize_journal(journal)
             return
+        if not INPUT_BILLING_BOUND_VERIFIED:
+            raise AcademicUnavailable("academic_input_bound_unverified")
         settings = load_settings()
         if (
             os.environ.get("RESEARCHPILOT_LIVE_APPROVED") != "true"
             or args.second_run_approved != (args.run == 2)
             or args.output is None or args.output.exists()
-            or (settings.max_model_calls, settings.max_tool_calls, settings.max_research_retries) != (8, 12, 2)
+            or (settings.max_model_calls, settings.max_tool_calls, settings.max_research_retries,
+                settings.run_timeout_seconds) != (8, 12, 2, 180)
         ):
             raise ValueError
         pricing_date = date.fromisoformat(os.environ["RESEARCHPILOT_PRICE_VERIFIED_ON"])
         quota_date = date.fromisoformat(os.environ["RESEARCHPILOT_QUOTA_VERIFIED_ON"])
         bound_date = date.fromisoformat(os.environ["RESEARCHPILOT_INPUT_BOUND_VERIFIED_ON"])
-        price = Price(APPROVED_MODEL, Decimal("0.75"), Decimal("4.50"), pricing_date)
-        approval = LiveApproval(
-            "openai", APPROVED_MODEL, frozenset(QUESTIONS), 2, 8, 60_000, 65_536, 2048,
-            Decimal("0.94"), price, quota_date, 49, bound_date,
-        )
+        approval = _proposed_grant(pricing_date, quota_date, bound_date)
         access = AcademicAccess(
             approval, settings, Path(os.environ["RESEARCHPILOT_MINILM_CACHE"]),
             journal=journal, second_run_approved=args.second_run_approved, expected_run=args.run,

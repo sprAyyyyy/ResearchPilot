@@ -16,6 +16,7 @@ from mcp import Client, MCPError, StdioServerParameters, stdio_client, types
 from mcp_types.version import KNOWN_PROTOCOL_VERSIONS
 
 from ..academic import openalex_id
+from ..academic_http import ACADEMIC_HTTP_ENV
 from ..documents import validate_paper_id
 from ..schemas import ACADEMIC_FATAL_CODES, FatalAcademicError, Paper
 from ..tools import SearchArguments
@@ -137,7 +138,10 @@ class _TracedReader:
 
 @asynccontextmanager
 async def _transport(mode: Mode, trace: _Trace):
-    env = {"OPENALEX_API_KEY": os.environ.get("OPENALEX_API_KEY", "").strip()} if mode == "academic" else {}
+    env = {}
+    if mode == "academic":
+        env = {name: os.environ[name] for name in ACADEMIC_HTTP_ENV if name in os.environ}
+        env["OPENALEX_API_KEY"] = os.environ.get("OPENALEX_API_KEY", "").strip()
     params = StdioServerParameters(
         command=sys.executable, args=["-I", "-m", _MODULE, "--mode", mode], env=env,
     )
