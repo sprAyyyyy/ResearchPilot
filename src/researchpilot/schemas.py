@@ -106,6 +106,15 @@ ToolError = Literal["unknown_tool", "invalid_arguments", "tool_failure", Academi
 
 
 @dataclass(frozen=True, slots=True)
+class RetrievalEligibility:
+    selection_limit: int
+    candidate_paper_ids: tuple[str, ...] = ()
+    eligible_paper_ids: tuple[str, ...] = ()
+    unavailable_paper_ids: tuple[str, ...] = ()
+    quarantined_paper_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ToolResult:
     call_id: str
     papers: tuple[Paper, ...] = ()
@@ -113,6 +122,7 @@ class ToolResult:
     source: Literal["synthetic_fixture", "openalex"] | None = None
     retrieval: RetrievalResult | None = None
     source_issue: SourceIssue | None = None
+    retrieval_eligibility: RetrievalEligibility | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +135,7 @@ class ModelReply:
 class InvestigationContext:
     objectives: tuple[tuple[str, str], ...]
     missing_subquestions: tuple[str, ...]
+    retrieval_eligibility: RetrievalEligibility | None = None
 
 
 Message = ResearchRequest | InvestigationContext | ModelReply | ToolResult

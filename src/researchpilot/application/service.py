@@ -201,6 +201,9 @@ class ResearchService:
                         *run.report.limitations, "Model request audit is incomplete. Reconciliation is required.",
                     )))
                 if meter:
+                    execution["academic_http_accounting"] = (
+                        getattr(provider, "academic_http_accounting", None) or {"status": "unavailable"}
+                    )
                     execution.update(meter.summary(), prompt_version=PROMPT_VERSION,
                                      reported_model=model.reported_model if model else None)
                 else:

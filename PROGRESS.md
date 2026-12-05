@@ -60,3 +60,7 @@ The owner accepted residual billing-estimate uncertainty for controlled
 Day 7B experiments. The local authorization implementation keeps that
 acceptance distinct from independent billing verification and from
 generation permission. No live run is authorized by this milestone.
+
+Day 7C investigates the first live failure and hardens retrieval eligibility,
+sanitized tool diagnostics and OpenAlex request accounting offline. The
+original grant remains suspended. See the [Run 1 postmortem](docs/demo/day-07b/RUN1_POSTMORTEM.md).

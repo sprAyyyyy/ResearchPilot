@@ -10,7 +10,7 @@
   "corpora": {
     "day06-synthetic": {
       "src/researchpilot/mcp_integration/contracts.py": "27cf4ba606645a0b59206dd35171da9242615b9e16ac78afac085bcdaf75509c",
-      "src/researchpilot/tools.py": "72566dff1d1dbd261bc147ca46b00713c3c4d3376d9f6bdd30188e7b9e34ce51"
+      "src/researchpilot/tools.py": "d672409a559d068a97b537fe1ade7a3ac8d578956c3cda91e62636864d35719e"
     }
   },
   "dataset_path": "eval/cases/dev.jsonl",

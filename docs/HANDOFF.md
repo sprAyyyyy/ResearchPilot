@@ -998,3 +998,18 @@ CI XML gate passed, and XML comparison confirmed all 327 baseline cases
 passed again. The seven demonstrations, two application smokes, eleven
 mocked academic integration cases and the offline pretrained cache check
 all exited 0.
+
+### Day 7C offline investigation
+
+The [Run 1 postmortem](demo/day-07b/RUN1_POSTMORTEM.md) separates the
+observed rejection from plausible argument-level causes. Exact rejected
+arguments were not retained. The investigator now receives current
+eligible indexed IDs and the tool schema uses the effective selection
+limit. Controlled execution still stops on invalid arguments. Provider
+boundary accounting distinguishes OpenAlex HTTP attempts from MCP dispatches
+and cache hits. The frozen synthetic definitions and cases are unchanged.
+The manifest refreshes the tracked tool implementation hash.
+
+Keep the original journal and reports private and immutable. A future live
+run requires separately reviewed recovery and authorization after provider
+billing reconciliation.

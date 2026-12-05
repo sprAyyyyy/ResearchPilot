@@ -17,15 +17,15 @@ from .config import Settings
 from .documents import ingest_abstract
 from .local_work import local_work
 from .model_research import AssessmentRejected
-from .providers import ModelProvider
+from .providers import ModelProvider, ModelResponseError, ModelTransportError
 from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
 from .retrieval import ChromaEvidenceStore, Evidence, RetrievalResult, evidence_in_scope
 from .schemas import (
-    ACADEMIC_FATAL_CODES, InvestigationContext, Message, Paper, ResearchRequest, SourceIssue, ToolCall, ToolResult,
+    ACADEMIC_FATAL_CODES, InvestigationContext, Message, Paper, ResearchRequest, RetrievalEligibility, SourceIssue, ToolCall, ToolResult,
     validate_text,
 )
 from .tools import (
-    RETRIEVE_NAME, SEARCH_NAME, SearchArguments, ToolRegistry,
+    RETRIEVE_NAME, SEARCH_NAME, ArgumentDiagnostic, EvidenceArgumentError, SearchArguments, ToolRegistry,
     parse_canonical_lookup, parse_evidence_arguments, parse_search_arguments,
 )
 
@@ -60,6 +60,10 @@ class TraceEvent:
     evidence_ids: tuple[str, ...] = ()
     rejected_batch: tuple[int, int] | None = None
     assessed_batch: tuple[int, int] | None = None
+    call_ordinal: int | None = None
+    eligible_id_count: int | None = None
+    argument_diagnostic: ArgumentDiagnostic | None = None
+    failure_kind: str | None = None
 
 
 class ResearchState(TypedDict):
@@ -115,14 +119,35 @@ class _Context:
         return Usage(budget.model_calls, budget.tool_calls, budget.search_rounds)
 
 
-def _record(state, context, node, status, started, *, tool=None, ids=(), rejected_batch=None, assessed_batch=None, **updates):
+def _record(state, context, node, status, started, *, tool=None, ids=(), rejected_batch=None, assessed_batch=None,
+            call_ordinal=None, eligible_id_count=None, argument_diagnostic=None, failure_kind=None, **updates):
     usage = context.usage
-    event = TraceEvent(node, status, usage, round((monotonic() - started) * 1000, 2), tool, ids, rejected_batch, assessed_batch)
+    event = TraceEvent(node, status, usage, round((monotonic() - started) * 1000, 2), tool, ids, rejected_batch, assessed_batch,
+                       call_ordinal, eligible_id_count, argument_diagnostic, failure_kind)
     return {"usage": usage, "trace": (*state["trace"], event), **updates}
 
 
-def _stop(state, context, node, reason: Termination, started):
-    return _record(state, context, node, reason, started, termination=reason, errors=(*state["errors"], reason))
+def _stop(state, context, node, reason: Termination, started, *, failure_kind=None):
+    return _record(state, context, node, reason, started, failure_kind=failure_kind,
+                   termination=reason, errors=(*state["errors"], reason))
+
+
+def _model_failure_kind(exc: Exception) -> str:
+    if isinstance(exc, ModelTransportError):
+        return "provider_transport"
+    if isinstance(exc, ModelResponseError) or isinstance(exc, (ValueError, TypeError)):
+        return "model_response"
+    return "provider_or_workflow_error"
+
+
+def _eligibility(state, updates) -> RetrievalEligibility:
+    candidates = tuple(paper.paper_id for paper in updates.get("candidates", state["candidates"]))
+    quarantine = tuple(issue.paper_id for issue in updates.get("source_issues", state["source_issues"]))
+    eligible = tuple(key for key in updates.get("selected", state["selected"]) if key not in quarantine)
+    return RetrievalEligibility(
+        min(state["request"].max_papers, MAX_SELECTED), candidates, eligible,
+        tuple(key for key in candidates if key not in eligible and key not in quarantine), quarantine,
+    )
 
 
 async def planner(state: ResearchState, runtime: Runtime[_Context]):
@@ -133,8 +158,8 @@ async def planner(state: ResearchState, runtime: Runtime[_Context]):
         return _stop(state, context, "planner", "model_limit", started)
     try:
         objectives = await adapter.plan(state["request"])
-    except Exception:
-        return _stop(state, context, "planner", "provider_error", started)
+    except Exception as exc:
+        return _stop(state, context, "planner", "provider_error", started, failure_kind=_model_failure_kind(exc))
     try:
         if not isinstance(objectives, tuple) or not 2 <= len(objectives) <= 4:
             raise ValueError("Expected two to four objectives")
@@ -147,7 +172,7 @@ async def planner(state: ResearchState, runtime: Runtime[_Context]):
         return _stop(state, context, "planner", "invalid_plan", started)
     plan = tuple(Subquestion(f"q{index}", text.strip()) for index, text in enumerate(objectives, 1))
     missing = tuple(item.id for item in plan)
-    prompt = InvestigationContext(tuple((item.id, item.objective) for item in plan), missing)
+    prompt = InvestigationContext(tuple((item.id, item.objective) for item in plan), missing, _eligibility(state, {}))
     return _record(
         state, context, "planner", "planned", started,
         plan=plan, missing=missing, messages=(state["request"], prompt),
@@ -180,8 +205,8 @@ async def investigator(state: ResearchState, runtime: Runtime[_Context]):
             )
         validate_text(reply.answer, "Investigator draft", 12_000)
         reply.answer.encode()
-    except Exception:
-        return _stop(state, context, "investigator", "provider_error", started)
+    except Exception as exc:
+        return _stop(state, context, "investigator", "provider_error", started, failure_kind=_model_failure_kind(exc))
     return _record(state, context, "investigator", "draft", started, answer=reply.answer)
 
 
@@ -197,6 +222,7 @@ def _stage_papers(
     selected = dict.fromkeys(state["selected"])
     issues = {issue.paper_id: issue for issue in state["source_issues"]}
     observed = {}
+    index_failed = False
     sources = {item.evidence_id: item for item in state["evidence"]}
     request = state["request"]
     for paper in papers:
@@ -239,11 +265,18 @@ def _stage_papers(
         elif paper.paper_id in budget.selected_ids or len(budget.selected_ids) < min(request.max_papers, MAX_SELECTED):
             # Reserve before indexing. Failed or cancelled writes cannot free a source slot.
             budget.selected_ids.add(paper.paper_id)
-            if store.ingest(paper):
-                selected[paper.paper_id] = None
-            else:
+            try:
+                if store.ingest(paper):
+                    selected[paper.paper_id] = None
+                else:
+                    selected.pop(paper.paper_id, None)
+            except Exception:
                 selected.pop(paper.paper_id, None)
-    return tuple(candidates.values()), tuple(selected), tuple(sources.values()), tuple(observed.values()), tuple(issues.values())
+                index_failed = True
+    return (
+        tuple(candidates.values()), tuple(selected), tuple(sources.values()), tuple(observed.values()),
+        tuple(issues.values()), index_failed,
+    )
 
 
 def _current_evidence(state: ResearchState, store: ChromaEvidenceStore, records: tuple[Evidence, ...]):
@@ -283,12 +316,29 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     result = None
     history = state["search_history"]
     search = None
+    diagnostic = None
+    failure_kind = None
+    eligible_count = None
     if name == RETRIEVE_NAME:
+        eligibility = _eligibility(state, {})
+        eligible_count = len(eligibility.eligible_paper_ids)
         try:
-            args = parse_evidence_arguments(call.arguments, request, deps.store.corpus)
-            if not set(args.paper_ids).issubset(state["selected"]):
-                raise ValueError("Unselected source")
-        except (ValueError, TypeError, RecursionError):
+            args = parse_evidence_arguments(
+                call.arguments, replace(request, max_papers=eligibility.selection_limit), deps.store.corpus,
+            )
+            requested = set(args.paper_ids)
+            if not requested.issubset(eligibility.eligible_paper_ids):
+                if requested.intersection(eligibility.quarantined_paper_ids):
+                    code = "quarantined_id"
+                elif requested.issubset(eligibility.candidate_paper_ids):
+                    code = "unindexed_or_unselected_id"
+                else:
+                    code = "unselected_id"
+                raise EvidenceArgumentError(ArgumentDiagnostic(
+                    code, "paper_ids", "IDs from the current eligible set", len(args.paper_ids), True, False,
+                ))
+        except EvidenceArgumentError as exc:
+            diagnostic = exc.diagnostic
             result = ToolResult(call.call_id, error="invalid_arguments")
     if name in (SEARCH_NAME, "search_papers"):
         try:
@@ -300,9 +350,10 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
         result = await deps.registry.execute(call, request)
     updates = {}
     verified = ()
+    index_failed = False
     try:
         if result.papers:
-            candidates, selected, evidence, observed, issues = await local_work(
+            candidates, selected, evidence, observed, issues, index_failed = await local_work(
                 _stage_papers, state, deps.store, result.papers, search, context.budget,
             )
             updates = {"candidates": candidates, "selected": selected, "evidence": evidence, "source_issues": issues}
@@ -343,12 +394,22 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
             selected=tuple(key for key in updates.get("selected", state["selected"]) if key != issue.paper_id),
             evidence=tuple(item for item in updates.get("evidence", state["evidence"]) if item.paper_id != issue.paper_id),
         )
+    if result.error in {"invalid_arguments", "unknown_tool"}:
+        failure_kind = "tool_argument_validation"
+        diagnostic = diagnostic or ArgumentDiagnostic(result.error)
+    elif index_failed or (name == RETRIEVE_NAME and result.error == "tool_failure"):
+        failure_kind = "evidence_backend"
+    result = replace(result, retrieval_eligibility=_eligibility(state, updates))
     termination = result.error if result.error in ACADEMIC_FATAL_CODES else None
     if deps.strict_model_output and result.error in {"invalid_arguments", "unknown_tool"}:
         termination = "provider_error"
     return _record(
-        state, context, "tool_execution", issue.status if issue is not None else result.error or "ok", started,
+        state, context, "tool_execution", issue.status if issue is not None else result.error or (
+            "index_ingestion_failed" if index_failed else "ok"
+        ), started,
         tool=name, ids=tuple(item.evidence_id for item in verified),
+        call_ordinal=context.budget.tool_calls, eligible_id_count=eligible_count,
+        argument_diagnostic=diagnostic, failure_kind=failure_kind,
         termination=termination,
         pending=tuple(remaining), search_history=history,
         observations=(*state["observations"], result), messages=(*state["messages"], result),
@@ -405,8 +466,8 @@ async def verifier(state: ResearchState, runtime: Runtime[_Context]):
             termination="invalid_assessment", errors=(*state["errors"], "invalid_assessment"),
             rejected_batch=(exc.claims, exc.citations),
         )
-    except Exception:
-        return _stop(state, context, "verifier", "provider_error", started)
+    except Exception as exc:
+        return _stop(state, context, "verifier", "provider_error", started, failure_kind=_model_failure_kind(exc))
     try:
         if not isinstance(claims, tuple) or len(claims) > MAX_ASSESSMENTS:
             raise ValueError("Invalid assessment batch")
@@ -426,7 +487,9 @@ async def verifier(state: ResearchState, runtime: Runtime[_Context]):
         reason = "search_limit"
     else:
         budget.search_rounds += 1
-        prompt = InvestigationContext(tuple((item.id, item.objective) for item in state["plan"]), missing)
+        prompt = InvestigationContext(
+            tuple((item.id, item.objective) for item in state["plan"]), missing, _eligibility(state, {}),
+        )
         return _record(
             state, context, "verifier", "research_again", started,
             messages=(*state["messages"], prompt), assessed_batch=batch_counts, **updates,

@@ -7,12 +7,14 @@ import logging
 import os
 import sys
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 
 from mcp import stdio_server, types
 from mcp.server.lowlevel import Server
 
 from ..academic import AcademicProvider
+from ..academic_accounting import ACADEMIC_DISPATCH, append_event
 from ..academic_http import academic_http_client
 from ..cache import PaperCache
 from ..openalex import OpenAlexProvider
@@ -40,6 +42,7 @@ def build_server(provider: AcademicProvider, mode: Mode, *, startup_error=None) 
     registry = registry_for(provider, mode)
     tools = approved_tools(registry)
     provider_lock = asyncio.Lock()
+    dispatch = 0
 
     async def list_tools(ctx, params):
         if startup_error:
@@ -47,6 +50,7 @@ def build_server(provider: AcademicProvider, mode: Mode, *, startup_error=None) 
         return types.ListToolsResult(tools=tools)
 
     async def call_tool(ctx, params):
+        nonlocal dispatch
         if startup_error:
             return _error(startup_error)
         if params.name not in registry:
@@ -57,7 +61,12 @@ def build_server(provider: AcademicProvider, mode: Mode, *, startup_error=None) 
             arguments = json.dumps(params.arguments if params.arguments is not None else {}, ensure_ascii=False)
             call = ToolCall("mcp", params.name, arguments)
             async with provider_lock, asyncio.timeout(8):
-                result = await registry.execute(call, WIRE_REQUEST)
+                dispatch += 1
+                token = ACADEMIC_DISPATCH.set(dispatch)
+                try:
+                    result = await registry.execute(call, WIRE_REQUEST)
+                finally:
+                    ACADEMIC_DISPATCH.reset(token)
             issue = result.source_issue
             if (
                 params.name == GET and issue is not None and issue.status == "retracted"
@@ -113,7 +122,7 @@ async def serve_academic(provider: OpenAlexProvider) -> None:
         await serve(provider, "academic")
 
 
-async def main(mode: Mode) -> None:
+async def main(mode: Mode, accounting: Path | None = None) -> None:
     if mode == "synthetic":
         await serve(FixtureProvider(), mode)
         return
@@ -125,6 +134,7 @@ async def main(mode: Mode) -> None:
         provider = OpenAlexProvider(
             client, api_key=key, cache=cache, retries=0, timeout_seconds=3, deadline_seconds=7,
             refresh_singletons=True,
+            account_event=partial(append_event, accounting) if accounting is not None else None,
         )
         await serve_academic(provider)
 
@@ -132,9 +142,11 @@ async def main(mode: Mode) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("synthetic", "academic"), default="synthetic")
+    parser.add_argument("--accounting", type=Path)
     logging.disable(logging.CRITICAL)
+    args = parser.parse_args()
     try:
-        asyncio.run(main(parser.parse_args().mode))
+        asyncio.run(main(args.mode, args.accounting))
     except Exception:
         print("ResearchPilot MCP server failed", file=sys.stderr)
         sys.exit(1)

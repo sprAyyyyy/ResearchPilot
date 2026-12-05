@@ -10,7 +10,7 @@ from typing import Protocol
 import httpx
 
 from .schemas import InvestigationContext, Message, ModelReply, ResearchRequest, ToolCall, ToolResult
-from .tools import SEARCH_NAME, ToolRegistry
+from .tools import RETRIEVE_NAME, SEARCH_NAME, ToolRegistry
 
 OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
 DEMO_QUESTION = "Search the synthetic retrieval fixtures and describe what the tool returned."
@@ -29,6 +29,14 @@ _RESEARCH_INSTRUCTIONS = (
 
 class ProviderError(Exception):
     """A provider operation failed or returned an unusable message."""
+
+
+class ModelTransportError(ProviderError):
+    """The HTTP request did not produce a usable transport response."""
+
+
+class ModelResponseError(ProviderError):
+    """The provider response violated the model response contract."""
 
 
 class ModelProvider(Protocol):
@@ -53,7 +61,10 @@ class OfflineProvider:
 
 def _encode_message(message: Message) -> dict:
     if isinstance(message, (ResearchRequest, InvestigationContext)):
-        return {"role": "user", "content": json.dumps(asdict(message))}
+        body = asdict(message)
+        if isinstance(message, InvestigationContext) and message.retrieval_eligibility is None:
+            del body["retrieval_eligibility"]
+        return {"role": "user", "content": json.dumps(body)}
     if isinstance(message, ToolResult):
         source = message.source
         if source is None and not message.error:
@@ -65,6 +76,8 @@ def _encode_message(message: Message) -> dict:
         }
         if message.source_issue is not None:
             content["source_issue"] = asdict(message.source_issue)
+        if message.retrieval_eligibility is not None:
+            content["retrieval_eligibility"] = asdict(message.retrieval_eligibility)
         if message.retrieval is not None:
             content["retrieval"] = asdict(message.retrieval)
         return {
@@ -120,7 +133,7 @@ def _decode_reply(payload: bytes) -> ModelReply:
             parsed.append(ToolCall(call_id, name, arguments))
         return ModelReply(calls=tuple(parsed))
     except (KeyError, IndexError, TypeError, ValueError, RecursionError):
-        raise ProviderError("Invalid model response") from None
+        raise ModelResponseError("Invalid model response") from None
 
 
 class OpenAIProvider:
@@ -191,6 +204,18 @@ class OpenAIProvider:
         }
         tools = self._tool_registry.specifications
         if tools:
+            eligibility = next(
+                (item.retrieval_eligibility for item in reversed(messages)
+                 if isinstance(item, (ToolResult, InvestigationContext)) and item.retrieval_eligibility is not None),
+                None,
+            )
+            for tool in tools:
+                function = tool["function"]
+                if function["name"] == RETRIEVE_NAME:
+                    limit = eligibility.selection_limit if eligibility is not None else next(
+                        (item.max_papers for item in messages if isinstance(item, ResearchRequest)), 20,
+                    )
+                    function["parameters"]["properties"]["paper_ids"]["maxItems"] = limit
             payload.update(
                 tools=tools, parallel_tool_calls=False,
                 tool_choice=self._first_choice if len(messages) == 1 else self._choice,
@@ -213,7 +238,7 @@ class OpenAIProvider:
         }
         reply = await self._request(payload, structured=True)
         if reply.calls or reply.answer is None:
-            raise ProviderError("Expected structured response")
+            raise ModelResponseError("Expected structured response")
         return reply.answer
 
     async def _request(self, payload: dict, *, structured: bool = False) -> ModelReply:
@@ -248,17 +273,17 @@ class OpenAIProvider:
                     raise ProviderError("Model identity or service tier did not match the approval")
             reply = _decode_reply(response_body)
             if structured and (reply.calls or reply.answer is None):
-                raise ProviderError("Expected structured response")
+                raise ModelResponseError("Expected structured response")
             status = "response"
             return reply
         except (httpx.TimeoutException, TimeoutError):
             status = "timeout"
-            raise ProviderError("Model request failed") from None
+            raise ModelTransportError("Model request failed") from None
         except asyncio.CancelledError:
             status = "cancelled"
             raise
         except httpx.HTTPError:
-            raise ProviderError("Model request failed") from None
+            raise ModelTransportError("Model request failed") from None
         finally:
             if self._on_outcome is not None:
                 try:
@@ -280,5 +305,5 @@ class OpenAIProvider:
             async for chunk in response.aiter_bytes(chunk_size=8192):
                 response_body.extend(chunk)
                 if len(response_body) > 131_072:
-                    raise ProviderError("Model response exceeds size limit")
+                    raise ModelResponseError("Model response exceeds size limit")
         return bytes(response_body)

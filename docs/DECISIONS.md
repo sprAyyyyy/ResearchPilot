@@ -210,3 +210,13 @@ Persist the accepted estimate, published price provenance and both estimated
 ceilings with the immutable grant. Missing usage and other model failures
 suspend the experimental grant without releasing reservations. The provider's
 billed-input bound and actual charges remain unverified.
+
+### Day 7C retrieval contract
+
+Advertise canonical paper IDs and the current selection bound, and derive
+eligible indexed IDs from the host's run state. Keep deterministic field
+and membership validation active. Retain optional search semantics and
+leave provider function strict mode unchanged. Preserve controlled stop
+behavior. Export bounded error classifications and count academic HTTP
+attempts at the provider boundary. Retain the original run and suspended
+grant for independent review.
