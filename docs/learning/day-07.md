@@ -155,3 +155,10 @@ the client reports the proxy denial without a direct fallback.
 
 Reproduce the loopback proxy demo and explain the tradeoff between explicit
 transport settings and broad environment inheritance.
+
+The [authorized preflight](../demo/day-07b/PREFLIGHT.md) exercised two
+authenticated GETs and the real pretrained embedding through Chroma. The
+embedding smoke checked the 254-content-token boundary, repeated the same
+batch and ranked three synthetic passages. Reproduce the local smoke after
+provisioning the pinned cache and explain why model metadata visibility
+cannot establish generation billing.

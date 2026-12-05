@@ -50,3 +50,8 @@ Day 7B prepares the $5 planning grant on merged Day 7A baseline
 blocked pending authoritative input billing evidence, project verification,
 the pinned MiniLM cache and owner authorization. See the
 [operator checklist](docs/RELEASE_GATE.md#run-1-authorization-checklist).
+
+Day 7B authorized preflight succeeded for exact OpenAI model metadata, the
+free OpenAlex quota and pinned pretrained MiniLM CPU/Chroma inference.
+[Measured preflight evidence](docs/demo/day-07b/PREFLIGHT.md) records the
+requests and remaining billing blocker. No live research ran.

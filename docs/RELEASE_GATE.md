@@ -11,7 +11,8 @@ Overall gate is **blocked** pending Day 7B validation and owner review.
 | Development case inventory and replay | Passed offline | Frozen 20-case inventory and five synthetic replay cases; see the development report |
 | Independently verified scientific gold and frozen academic corpus | Blocked | Source and license verification is pending for 15 provisional cases |
 | Real-model tool-selection and report validation | Not yet tested | Requires owner-approved Day 7B and network access |
-| Project billing and academic quota preflight | Not yet tested | Published capabilities, rates and free-quota policy were inspected; account access still needs approval |
+| Authorized model metadata and free OpenAlex quota preflight | Passed | Exact snapshot visible and both authenticated GETs returned HTTP 200. See [preflight evidence](demo/day-07b/PREFLIGHT.md). |
+| Project billing and billed-input bound | Blocked | Project-specific pricing, credit and the authoritative maximum billed Chat Completions input remain unresolved. |
 | Owner scientific and release review | Blocked | Run artifacts and independent source verification required |
 | Tag, publication and public deployment | Not authorized | Local release-candidate preparation only |
 
@@ -21,7 +22,7 @@ Use `gpt-5.4-mini-2026-03-17` through OpenAI Chat Completions. On
 2026-12-04 Pacific time the official model page listed the snapshot, Chat
 Completions, function calling and Structured Outputs. Published standard
 uncached text rates were $0.75 per million input tokens and $4.50 per million
-output tokens. Project-specific availability remains unverified.
+output tokens. The exact model is visible through authenticated metadata. Project generation access remains unverified.
 [Official model and pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
 and [endpoint reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 
@@ -35,8 +36,8 @@ and [endpoint reference](https://developers.openai.com/api/reference/resources/c
 | Other limits | 12 tool attempts, two additional search rounds, 180 s graph deadline, 20 s model request timeout, and no automatic model or OpenAlex retries |
 | OpenAlex | One quota check and at most three search pages per search dispatch. Allow at most 49 API requests per run, 98 total and $0.072 in free daily quota for up to 72 search pages. Lookups and quota checks are free under the verified policy. |
 | Credentials and settings | `OPENAI_API_KEY`, `OPENALEX_API_KEY`, `LLM_PROVIDER=openai`, `LLM_MODEL=gpt-5.4-mini-2026-03-17`; operator-provided immutable question set, dated price, run/attempt limits and cache directory |
-| Network | Fixed provider destinations `api.openai.com` and `api.openalex.org`. The current restricted Cloud policy covers both with domain-scoped credential bindings. Live connectivity is pending. |
-| Local cache | `sentence-transformers/all-MiniLM-L6-v2` at `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`. Provide through an approved cache before running. The snapshot was not found in the workspace or checked default cache locations. |
+| Network | Fixed provider destinations `api.openai.com` and `api.openalex.org`. The current restricted Cloud policy covers both with domain-scoped credential bindings. The authorized read-only API routes passed; generation was not tested. |
+| Local cache | `sentence-transformers/all-MiniLM-L6-v2` at `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`. Provide through an approved cache before running. The authorized download and offline pretrained smoke passed in the selected Cloud workspace. |
 
 OpenAlex policy was checked on 2026-12-04 Pacific time. Require an active free
 key with $1 daily budget, zero prepaid balance and at least $0.072 quota
@@ -169,13 +170,13 @@ refund the reserved estimate.
 
 ### MiniLM cache recovery
 
-The checked workspace and default Hugging Face cache have no approved
-snapshot. Obtain separate owner approval before downloading. Use the
-restricted route through `huggingface.co` and `us.aws.cdn.hf.co` with Xet
-disabled. The effective weight redirect remains unverified for this
-environment. Stop if the proxy denies the route or the destination changes.
+The pinned cache was provisioned and verified on the selected Cloud
+executor. See the [cache and smoke evidence](demo/day-07b/PREFLIGHT.md#minilm-cache-and-file-integrity).
+For a fresh environment, obtain separate authorization before downloading.
+The verified route uses `huggingface.co` and `us.aws.cdn.hf.co` with Xet
+disabled. Stop if the proxy denies the route or the destination changes.
 
-Missing files and expected sizes are `model.safetensors` (90,868,376 bytes),
+Required files and expected sizes are `model.safetensors` (90,868,376 bytes),
 `tokenizer.json` (466 kB), `vocab.txt` (232 kB), `config.json` (612 bytes),
 `config_sentence_transformers.json` (116 bytes), `modules.json` (349 bytes),
 `sentence_bert_config.json` (53 bytes), `special_tokens_map.json` (112 bytes),
