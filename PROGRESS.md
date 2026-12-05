@@ -55,3 +55,8 @@ Day 7B authorized preflight succeeded for exact OpenAI model metadata, the
 free OpenAlex quota and pinned pretrained MiniLM CPU/Chroma inference.
 [Measured preflight evidence](docs/demo/day-07b/PREFLIGHT.md) records the
 requests and remaining billing blocker. No live research ran.
+
+The owner accepted residual billing-estimate uncertainty for controlled
+Day 7B experiments. The local authorization implementation keeps that
+acceptance distinct from independent billing verification and from
+generation permission. No live run is authorized by this milestone.

@@ -359,3 +359,14 @@ then commits each attempt reservation before handing the request to HTTP.
 It stores fixed outcomes and aggregate reported token counts. Local
 analysis and report acceptance finish before the journal records a terminal
 run state. A crash leaves any pending state unresolved and prevents replay.
+
+### Controlled Day 7B billing authorization
+
+The operator CLI distinguishes unverified billing, independently verified
+billing and owner-accepted estimates. The experimental path is restricted
+to the one-shot service call and two fixed question ordinals. The API
+cannot use that path. SQLite binds the billing provenance and per-run
+ceiling to the grant identity and atomically enforces cumulative
+reservations. Each model attempt is recorded before transmission. Failed
+usage validation or an unresolved outcome closes model admission, and
+the graph stops while retaining only deterministically validated evidence.

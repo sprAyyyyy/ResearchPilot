@@ -81,3 +81,43 @@ def test_proposed_grant_and_billing_blocker(monkeypatch, tmp_path, capsys):
     assert "academic_input_bound_unverified" in capsys.readouterr().err
     assert not journal.exists()
     assert not output.exists()
+
+
+@pytest.mark.parametrize("billing_flag", [False, True])
+def test_experimental_cli_requires_separate_generation_approval(monkeypatch, tmp_path, capsys, billing_flag):
+    import sys
+    from datetime import date
+    from importlib.util import find_spec
+    from types import SimpleNamespace
+
+    if any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph", "mcp")):
+        pytest.skip("requires the full application profile")
+
+    from researchpilot.application import live
+
+    today = date.today().isoformat()
+    output = tmp_path / "report"
+    journal = tmp_path / "grant.sqlite3"
+    environment = {
+        "RESEARCHPILOT_LIVE_JOURNAL": str(journal),
+        "RESEARCHPILOT_BILLING_BOUND_STATUS": "owner_accepted_estimate",
+        "RESEARCHPILOT_OWNER_RISK_ACCEPTED_ON": today,
+        "RESEARCHPILOT_OWNER_CONFIRMED_CREDIT": "true",
+        "RESEARCHPILOT_OWNER_MONTHLY_KEY_LIMIT_USD": "5.00",
+        "RESEARCHPILOT_PRICING_BASIS": "standard_global",
+        "RESEARCHPILOT_LIVE_APPROVED": "true",
+    }
+    monkeypatch.setattr(live, "os", SimpleNamespace(environ=environment))
+    argv = ["live", "--run", "1", "--output", str(output)]
+    if billing_flag:
+        argv.append("--accept-estimated-billing")
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(live, "ResearchService", lambda **_: pytest.fail("service must remain disabled"))
+    with pytest.raises(SystemExit, match="1"):
+        live.main()
+    assert capsys.readouterr().err == (
+        "Invalid operator configuration or artifact path\n" if billing_flag
+        else "Academic execution unavailable: academic_input_bound_unverified\n"
+    )
+    assert not journal.exists()
+    assert not output.exists()

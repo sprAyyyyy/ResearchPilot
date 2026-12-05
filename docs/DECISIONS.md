@@ -199,3 +199,14 @@ for the two read-only routes and exact model metadata visibility. Keep
 these results separate from generation permissions, project billing and
 the billed-input limit. The verified MiniLM cache is local operational
 evidence. Keep pretrained weights and live preflight out of ordinary CI.
+
+### Controlled estimate decision
+
+The owner accepts estimate risk for the fixed Day 7B experiment and confirms
+available credit and an active USD 5 monthly key limit. Keep the independently
+verified path and default denial. Allow the experimental path only through
+the operator workflow and a separate per-ordinal execution authorization.
+Persist the accepted estimate, published price provenance and both estimated
+ceilings with the immutable grant. Missing usage and other model failures
+suspend the experimental grant without releasing reservations. The provider's
+billed-input bound and actual charges remain unverified.

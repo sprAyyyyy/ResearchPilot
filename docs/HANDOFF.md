@@ -979,3 +979,22 @@ approved MiniLM revision passed offline CPU inference and local Chroma
 retrieval. The cache stays outside the checkout and ordinary CI. The model
 metadata result leaves project billing, the billed-input bound and actual
 generation access unresolved. The CLI remains disabled for live research.
+
+### Controlled experimental authorization
+
+The new one-shot operator workflow defaults to unverified billing.
+Experimental operation requires dated owner acceptance, explicit Standard
+global estimates, confirmed credit and monthly key limit, and separate
+approval for the specific run ordinal. The owner has accepted the planning
+risk and authorized offline engineering only. See the
+[future operator procedure](RELEASE_GATE.md#operator-workflow-after-approval).
+The existing pinned MiniLM weight matched its recorded hash locally.
+API connectivity checks were not repeated. Keep the release gate blocked
+until actual generation approval, live model validation and scientific review.
+
+Offline verification passed in both locked profiles. Lightweight had 169
+passed and 54 skipped. Full CPU had 350 passed and zero skips. The unchanged
+CI XML gate passed, and XML comparison confirmed all 327 baseline cases
+passed again. The seven demonstrations, two application smokes, eleven
+mocked academic integration cases and the offline pretrained cache check
+all exited 0.

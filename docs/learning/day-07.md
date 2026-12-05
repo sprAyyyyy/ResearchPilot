@@ -162,3 +162,22 @@ embedding smoke checked the 254-content-token boundary, repeated the same
 batch and ranked three synthetic passages. Reproduce the local smoke after
 provisioning the pinned cache and explain why model metadata visibility
 cannot establish generation billing.
+
+### Controlled billing exercise
+
+In `application/academic.py`, trace the proposed USD 2.473728 reservation
+through the per-run check and the cumulative SQLite transaction. Reproduce
+the experimental missing-usage regression. The mocked investigator proposes
+an OpenAlex search in the response lacking usage, and the graph stops
+without dispatching that search.
+
+1. **Why have two estimated ceilings?** One bounds a run's reservation and
+   the other bounds all serial runs under the same grant.
+2. **Why retain unresolved attempts?** A client failure cannot show whether
+   a request reached the provider or incurred charges.
+3. **What can a published Standard rate establish?** It supports an
+   estimate under the stated pricing assumptions. Account-specific billing
+   and actual charges need separate evidence and reconciliation.
+
+Explain the tradeoff between retaining a whole-run reservation and reducing
+it after each response.
