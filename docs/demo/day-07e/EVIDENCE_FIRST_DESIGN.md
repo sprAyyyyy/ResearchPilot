@@ -99,3 +99,39 @@ historical graph explicitly. The new mocked academic test uses the
 default evidence-first service. Constructed cases cover late relevant
 papers, repeated search, speculative drafts, metadata-only results,
 contradictions, missing support, model limits and fatal errors.
+
+### Independent review remediation
+
+Gap assessment and synthesis now select up to eight excerpts from the
+complete current validated ledger. Greedy selection rewards improved
+objective coverage, with extra weight on unresolved or potentially
+conflicting objectives. It then considers topical relevance, source
+diversity, question and objective overlap, the retrieval rank ordinal as
+a weak tie-breaker, and stable evidence IDs. It does not compare raw
+similarity scores across queries, use recency, or remove sources for
+disagreeing. The ledger retains all currently valid accepted evidence.
+Trace diagnostics retain selected IDs, ledger size, source counts and
+priority objectives. Synthesis freezes its exact ordered evidence snapshot.
+Verification revalidates that snapshot, cannot cite its omitted IDs, and
+stops before a model call if the snapshot has changed.
+
+Host retrieval differentiates nonempty success, empty success, argument
+and internal contract failures, ordinary backend failures and fatal
+academic failures. Invalid host arguments, an unknown or malformed
+tool contract and fatal academic codes stop before another generation
+or external tool request. An ordinary backend failure ends the current
+host retrieval batch, retains previously validated evidence and surfaces
+an error. The existing bounded gap policy may open a later discovery
+window. No automatic retries or argument repair are added.
+
+The constructed multi-window regression returns eight distinct excerpts
+from the first window and a ninth relevant excerpt after follow-up. The
+reviewed revision fails this regression because the late source falls
+outside the first eight. The remediation passes with the late evidence
+and earlier disagreeing sources present in the same bounded synthesis
+and verification snapshot. All nine remain in the audit ledger. The
+focused graph fixtures use FakeEmbedding and Chroma. A separate
+mocked-upstream stdio/MCP integration uses the pinned pretrained MiniLM
+CPU cache when explicitly configured. Hosted CI runs that integration with
+FakeEmbedding and retains the existing Sentence Transformers test with
+generated local weights.

@@ -106,6 +106,7 @@ class ResearchState(TypedDict):
     claims: tuple[Claim, ...]
     missing: tuple[str, ...]
     coverage_conflicts: tuple[str, ...]
+    synthesis_evidence: tuple[Evidence, ...]
     answer: str
     usage: Usage
     deadline: float
@@ -635,6 +636,51 @@ def _retrieval_queries(state: ResearchState) -> tuple[str, ...]:
     return tuple(dict.fromkeys(value[:MAX_QUERY_LENGTH].strip() for value in (question, focused) if value.strip()))
 
 
+def _select_evidence_context(state: ResearchState, ledger: tuple[Evidence, ...]) -> tuple[Evidence, ...]:
+    """Cover objectives and sources using bounded, deterministic lexical signals."""
+    question = _tokens(state["request"].question)
+    objectives = tuple(_tokens(item.objective) for item in state["plan"])
+    priorities = set(state["missing"]) | set(state["coverage_conflicts"])
+    weights = tuple(2 if item.id in priorities else 1 for item in state["plan"])
+    candidates = {}
+    for item in ledger:
+        terms = _tokens(item.excerpt)
+        fit = tuple(len(terms & words) / max(1, len(words)) for words in objectives)
+        candidates[item.evidence_id] = (item, len(terms & question), fit)
+    best = [0.0] * len(objectives)
+    sources = set()
+    selected = []
+    while candidates and len(selected) < MAX_SYNTHESIS_EVIDENCE:
+        def rank(entry):
+            item, question_hits, fit = entry
+            gain = sum(weight * max(0, score - covered) for weight, score, covered in zip(weights, fit, best, strict=True))
+            relevance = sum(weight * score for weight, score in zip(weights, fit, strict=True))
+            # Rank is a weak within-query signal. Raw distances from different queries are not compared.
+            return (
+                -gain, -(question_hits > 0 or relevance > 0), -(item.paper_id not in sources),
+                -question_hits, -relevance, item.rank, item.evidence_id,
+            )
+
+        item, _, fit = min(candidates.values(), key=rank)
+        del candidates[item.evidence_id]
+        selected.append(item)
+        sources.add(item.paper_id)
+        best = [max(covered, score) for covered, score in zip(best, fit, strict=True)]
+    return tuple(selected)
+
+
+async def _current_context(state: ResearchState, store: ChromaEvidenceStore) -> tuple[tuple[Evidence, ...], dict]:
+    ledger = await local_work(_current_evidence, state, store, state["evidence"])
+    selected = _select_evidence_context(state, ledger)
+    return selected, {
+        "validated_evidence_count": len(ledger),
+        "selected_evidence_ids": tuple(item.evidence_id for item in selected),
+        "selected_source_count": len({item.paper_id for item in selected}),
+        "priority_objectives": tuple(item.id for item in state["plan"]
+                                     if item.id in state["missing"] or item.id in state["coverage_conflicts"]),
+    }
+
+
 async def evidence_acquisition(state: ResearchState, runtime: Runtime[_Context]):
     context = runtime.context
     deps = context.dependencies
@@ -655,16 +701,46 @@ async def evidence_acquisition(state: ResearchState, runtime: Runtime[_Context])
         # Internal invocation uses registry validation without adding an assistant call or tool message.
         call = ToolCall("host-evidence", RETRIEVE_NAME, json.dumps({"query": query, "paper_ids": eligible, "k": 4}))
         result = await deps.registry.execute(call, state["request"])
-        proposals = result.retrieval.evidence if result.retrieval else ()
-        accepted = await local_work(_current_evidence, state, deps.store, proposals)
-        ledger.update((item.evidence_id, item) for item in accepted)
+        proposals = result.retrieval.evidence if result.retrieval is not None and result.error is None else ()
+        error = result.error
+        try:
+            accepted = await local_work(_current_evidence, state, deps.store, proposals) if proposals else ()
+        except Exception:
+            accepted = ()
+            error = "tool_failure"
+        if error in ACADEMIC_FATAL_CODES:
+            outcome, failure_kind, termination = "fatal_academic", "academic", error
+        elif error in {"invalid_arguments", "unknown_tool"}:
+            outcome = "argument_error" if error == "invalid_arguments" else "contract_error"
+            failure_kind, termination = "tool_argument_validation" if error == "invalid_arguments" else "tool_contract", "provider_error"
+        elif error == "tool_failure" or len(accepted) != len(proposals):
+            outcome, failure_kind, termination = "backend_error", "evidence_backend", None
+        elif error is not None or result.retrieval is None:
+            error = "internal_retrieval_contract"
+            outcome, failure_kind, termination = "contract_error", "tool_contract", "provider_error"
+        else:
+            outcome, failure_kind, termination = ("retrieved" if accepted else "empty"), None, None
+            ledger.update((item.evidence_id, item) for item in accepted)
         attempts.append({
             "initiator": "host", "tool_ordinal": context.budget.tool_calls,
-            "query": query, "retrieved_evidence_ids": tuple(item.evidence_id for item in proposals),
-            "accepted": len(accepted), "rejected": len(proposals) - len(accepted), "error": result.error,
+            "query": query, "retrieved_evidence_ids": tuple(item.evidence_id for item in accepted) if failure_kind is None else (),
+            "accepted": len(accepted) if failure_kind is None else 0,
+            "rejected": len(proposals) if failure_kind is not None else 0,
+            "error": error, "outcome": outcome,
         })
+        if failure_kind is not None:
+            # Stop this batch after a backend error. Only existing gap policy may open a later window.
+            return _record(
+                state, context, "evidence_acquisition", outcome, started,
+                ids=tuple(ledger), evidence=tuple(ledger.values()), failure_kind=failure_kind,
+                errors=(*state["errors"], error or outcome), termination=termination,
+                phase_detail={"eligible_paper_ids": eligible, "attempts": attempts, "accepted_unique": len(ledger)},
+            )
+    status = "retrieved" if any(item["outcome"] == "retrieved" for item in attempts) else (
+        "empty" if attempts else "no_accepted_evidence"
+    )
     return _record(
-        state, context, "evidence_acquisition", "retrieved" if ledger else "no_accepted_evidence", started,
+        state, context, "evidence_acquisition", status, started,
         ids=tuple(ledger), evidence=tuple(ledger.values()), phase_detail={
             "eligible_paper_ids": eligible, "attempts": attempts, "accepted_unique": len(ledger),
         },
@@ -676,8 +752,8 @@ async def evidence_gap(state: ResearchState, runtime: Runtime[_Context]):
     budget = context.budget
     deps = context.dependencies
     started = monotonic()
-    evidence = state["evidence"][:MAX_SYNTHESIS_EVIDENCE]
-    missing = tuple(item.id for item in state["plan"])
+    evidence, selection = await _current_context(state, deps.store)
+    missing = state["missing"] if evidence else tuple(item.id for item in state["plan"])
     conflicts = state["coverage_conflicts"]
     can_follow = _can_discover(context) and budget.search_rounds < min(MAX_RESEARCH_ROUNDS, budget.settings.max_research_retries)
     phase = _phase_remaining(context)
@@ -689,7 +765,7 @@ async def evidence_gap(state: ResearchState, runtime: Runtime[_Context]):
             return _stop(state, context, "evidence_gap", "provider_error", started, failure_kind=_model_failure_kind(exc))
     elif evidence:
         can_follow = False
-    detail = {"evidence_count": len(evidence), "missing_or_unconfirmed": missing,
+    detail = {**selection, "evidence_count": len(evidence), "missing_or_unconfirmed": missing,
               "possible_conflicts": conflicts, **_phase_remaining(context)}
     if can_follow and missing and _can_discover(context):
         budget.search_rounds += 1
@@ -705,7 +781,7 @@ async def evidence_gap(state: ResearchState, runtime: Runtime[_Context]):
 async def synthesis(state: ResearchState, runtime: Runtime[_Context]):
     context = runtime.context
     started = monotonic()
-    evidence = state["evidence"][:MAX_SYNTHESIS_EVIDENCE]
+    evidence, selection = await _current_context(state, context.dependencies.store)
     if not evidence:
         return _record(state, context, "synthesis", "abstained_no_evidence", started, termination="search_limit")
     if context.budget.settings.max_model_calls - context.budget.model_calls < 2:
@@ -717,8 +793,8 @@ async def synthesis(state: ResearchState, runtime: Runtime[_Context]):
         )
     except Exception as exc:
         return _stop(state, context, "synthesis", "provider_error", started, failure_kind=_model_failure_kind(exc))
-    return _record(state, context, "synthesis", "drafted", started, answer=answer,
-                   phase_detail={"evidence_count": len(evidence), "model_remaining": (
+    return _record(state, context, "synthesis", "drafted", started, answer=answer, synthesis_evidence=evidence,
+                   phase_detail={**selection, "evidence_count": len(evidence), "model_remaining": (
                        context.budget.settings.max_model_calls - context.budget.model_calls
                    )})
 
@@ -728,10 +804,12 @@ async def final_verification(state: ResearchState, runtime: Runtime[_Context]):
     deps = context.dependencies
     started = monotonic()
     try:
-        ledger = await local_work(_current_evidence, state, deps.store, state["evidence"][:MAX_SYNTHESIS_EVIDENCE])
-        if not ledger:
-            return _record(state, context, "final_verification", "abstained_no_current_evidence", started,
-                           evidence=(), termination="search_limit")
+        snapshot = state["synthesis_evidence"]
+        ledger = await local_work(_current_evidence, state, deps.store, snapshot)
+        if not ledger or ledger != snapshot:
+            return _record(state, context, "final_verification", "snapshot_invalidated", started,
+                           termination="provider_error", failure_kind="evidence_backend",
+                           errors=(*state["errors"], "snapshot_invalidated"))
         if not context.budget.take_model():
             return _stop(state, context, "final_verification", "model_limit", started)
         claims = await deps.assessor.verify(
@@ -755,7 +833,8 @@ async def final_verification(state: ResearchState, runtime: Runtime[_Context]):
     return _record(state, context, "final_verification", "abstained_on_gaps" if missing else "supported", started,
                    claims=supported, missing=missing, termination="search_limit" if missing else "sufficient",
                    assessed_batch=(len(checked), sum(len(claim.evidence_ids) for claim in checked)),
-                   phase_detail={"claim_assessments": diagnostics, "unresolved_objectives": missing})
+                   phase_detail={"claim_assessments": diagnostics, "unresolved_objectives": missing,
+                                 "selected_evidence_ids": tuple(item.evidence_id for item in ledger)})
 
 
 def _compose(
@@ -850,7 +929,9 @@ def build_evidence_first_graph():
     graph.add_conditional_edges("discovery", _after_discovery)
     graph.add_conditional_edges("tool_execution", _after_discovery_tool)
     graph.add_edge("candidate_selection", "evidence_acquisition")
-    graph.add_edge("evidence_acquisition", "evidence_gap")
+    graph.add_conditional_edges("evidence_acquisition", lambda state: (
+        "report_composer" if state["termination"] else "evidence_gap"
+    ))
     graph.add_conditional_edges("evidence_gap", lambda state: (
         "report_composer" if state["termination"] else
         "discovery" if state["trace"][-1].status == "follow_up" else "synthesis"
@@ -886,7 +967,7 @@ async def run_research(
     state: ResearchState = {
         "request": request, "plan": (), "messages": (), "proposals": (), "pending": (),
         "observations": (), "search_history": (), "candidates": (), "selected": (), "evidence": (), "source_issues": (),
-        "claims": (), "missing": (), "coverage_conflicts": (), "answer": "", "usage": context.usage, "deadline": budget.expires_at,
+        "claims": (), "missing": (), "coverage_conflicts": (), "synthesis_evidence": (), "answer": "", "usage": context.usage, "deadline": budget.expires_at,
         "termination": None, "errors": (), "trace": (), "report": None,
     }
     evidence_first = dependencies.evidence_roles is not None

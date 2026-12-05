@@ -1044,3 +1044,14 @@ the offline verification route. The
 [scientific validation protocol](demo/day-07e/SCIENTIFIC_VALIDATION_PROTOCOL.md)
 defines independent adjudication, a blind question and a proposed future
 grant. No new grant or live run is authorized by this work.
+
+#### PR #13 independent review remediation
+
+The evidence-first graph selects a bounded, deterministic context from the
+current ledger at gap assessment and synthesis. Final verification uses
+the same revalidated snapshot as synthesis. The constructed multi-window
+test demonstrates the former omission and the corrected retention of
+later relevant and earlier conflicting excerpts. Fatal host retrieval
+errors stop the workflow. Ordinary backend failures stop the current
+batch and keep valid evidence available to the existing bounded gap policy.
+See the [design and verification details](demo/day-07e/EVIDENCE_FIRST_DESIGN.md#independent-review-remediation).
