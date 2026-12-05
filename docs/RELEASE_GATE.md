@@ -307,3 +307,11 @@ or insufficient evidence with reasons.
 
 Classify the output as exploratory validation and keep it outside held-out
 evaluation metrics.
+
+### Day 7C incident gate
+
+Run 1 ended at a rejected retrieval call without accepted evidence.
+[Offline hardening and the incident record](demo/day-07b/RUN1_POSTMORTEM.md)
+do not close the live-model, scientific review or billing gates. The
+original authorization remains suspended. An offline fix grants no
+additional execution authority.

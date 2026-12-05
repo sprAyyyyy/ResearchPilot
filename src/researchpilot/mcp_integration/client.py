@@ -10,12 +10,15 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 from mcp import Client, MCPError, StdioServerParameters, stdio_client, types
 from mcp_types.version import KNOWN_PROTOCOL_VERSIONS
 
 from ..academic import openalex_id
+from ..academic_accounting import read_accounting
 from ..academic_http import ACADEMIC_HTTP_ENV
 from ..documents import validate_paper_id
 from ..schemas import ACADEMIC_FATAL_CODES, FatalAcademicError, Paper
@@ -48,6 +51,7 @@ class _Trace:
     def __init__(self) -> None:
         self.events: list[ProtocolEvent] = []
         self.pending: dict = {}
+        self.academic_http_accounting: dict | None = None
 
     def sent(self, message) -> None:
         if isinstance(message, types.JSONRPCRequest) and message.method in _METHODS:
@@ -142,12 +146,22 @@ async def _transport(mode: Mode, trace: _Trace):
     if mode == "academic":
         env = {name: os.environ[name] for name in ACADEMIC_HTTP_ENV if name in os.environ}
         env["OPENALEX_API_KEY"] = os.environ.get("OPENALEX_API_KEY", "").strip()
-    params = StdioServerParameters(
-        command=sys.executable, args=["-I", "-m", _MODULE, "--mode", mode], env=env,
-    )
+    args = ["-I", "-m", _MODULE, "--mode", mode]
     # The SDK merges its OS-only environment allowlist. Never surface raw child stderr.
-    async with stdio_client(params, errlog=subprocess.DEVNULL) as (reader, writer):
-        yield _TracedReader(reader, trace), _TracedWriter(writer, trace)
+    if mode == "academic":
+        with TemporaryDirectory(prefix="researchpilot-academic-") as directory:
+            path = Path(directory) / "requests.log"
+            path.touch(mode=0o600)
+            params = StdioServerParameters(command=sys.executable, args=[*args, "--accounting", str(path)], env=env)
+            try:
+                async with stdio_client(params, errlog=subprocess.DEVNULL) as (reader, writer):
+                    yield _TracedReader(reader, trace), _TracedWriter(writer, trace)
+            finally:
+                trace.academic_http_accounting = read_accounting(path)
+    else:
+        params = StdioServerParameters(command=sys.executable, args=args, env=env)
+        async with stdio_client(params, errlog=subprocess.DEVNULL) as (reader, writer):
+            yield _TracedReader(reader, trace), _TracedWriter(writer, trace)
 
 
 def _error_code(exc: Exception, fallback: str) -> str:
@@ -189,6 +203,10 @@ class MCPAcademicProvider:
     @property
     def trace(self) -> tuple[ProtocolEvent, ...]:
         return tuple(self._trace.events)
+
+    @property
+    def academic_http_accounting(self) -> dict | None:
+        return self._trace.academic_http_accounting
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator["MCPAcademicProvider"]:

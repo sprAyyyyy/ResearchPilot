@@ -431,6 +431,8 @@ import asyncio
 import sys
 import httpx
 from pathlib import Path
+from functools import partial
+from researchpilot.academic_accounting import append_event
 from researchpilot.cache import PaperCache
 from researchpilot.openalex import OpenAlexProvider
 from researchpilot.mcp_integration.server import serve, serve_academic
@@ -476,6 +478,7 @@ async def main():
         cache = PaperCache(marker.with_suffix(".sqlite3"), 60)
         provider = OpenAlexProvider(
             http, api_key="mock-key", cache=cache, retries=0, refresh_singletons=sys.argv[2] == "refresh",
+            account_event=partial(append_event, marker.with_suffix(".accounting")),
         )
         if scenario.startswith("review_"):
             await serve_academic(provider)
@@ -489,8 +492,13 @@ asyncio.run(main())
     async def transport(mode, trace):
         assert mode == "academic"
         server = StdioServerParameters(command=sys.executable, args=["-I", str(script), str(marker), access])
-        async with stdio_client(server, errlog=subprocess.DEVNULL) as (reader, writer):
-            yield adapter._TracedReader(reader, trace), adapter._TracedWriter(writer, trace)
+        try:
+            async with stdio_client(server, errlog=subprocess.DEVNULL) as (reader, writer):
+                yield adapter._TracedReader(reader, trace), adapter._TracedWriter(writer, trace)
+        finally:
+            from researchpilot.academic_accounting import read_accounting
+
+            trace.academic_http_accounting = read_accounting(marker.with_suffix(".accounting"))
 
     monkeypatch.setenv("OPENALEX_API_KEY", "mock-key")
     monkeypatch.setattr(adapter, "_transport", transport)
@@ -737,6 +745,9 @@ def _academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path, *
         elif stage == 2:
             observation = json.loads(body["messages"][-1]["content"])
             assert observation["papers"][0]["paper_id"] == "openalex:W123"
+            assert observation["retrieval_eligibility"]["eligible_paper_ids"] == ["openalex:W123"]
+            spec = next(tool["function"] for tool in body["tools"] if tool["function"]["name"] == RETRIEVE_NAME)
+            assert spec["parameters"]["properties"]["paper_ids"]["maxItems"] == 5
             call = RETRIEVE_NAME, {"query": "Academic retrieval", "paper_ids": ["openalex:W123"], "k": 1}
         elif stage == 3:
             observation = json.loads(body["messages"][-1]["content"])
@@ -792,6 +803,13 @@ def _academic_model_stdio_chroma_application(academic_abstract_peer, tmp_path, *
         assert meta["aggregate_estimated_ceiling_usd"] == "5.00"
         assert meta["actual_billed_usd"] is None
         assert meta["unknown_usage_attempts"] == int(bad_usage)
+        accounting = meta["academic_http_accounting"]
+        assert accounting["status"] == "recorded"
+        assert accounting["http_attempts"] == (1 if bad_usage else 3)
+        assert accounting["quota"] == (1 if bad_usage else 2)
+        assert accounting["search_page"] == int(not bad_usage)
+        assert accounting["singleton"] == 0
+        assert [record["dispatch"] for record in accounting["requests"]] == ([0] if bad_usage else [0, 1, 1])
         assert b'"actual_billed_usd": null' in markdown(run)
         assert b'"billing_bound_status": "owner_accepted_estimate"' in markdown(run)
         assert turns == list(range(2 if bad_usage else 5))

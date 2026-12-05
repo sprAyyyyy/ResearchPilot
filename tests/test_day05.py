@@ -298,6 +298,9 @@ def test_cumulative_sources_cannot_be_replaced_after_invalidation(dependencies):
     assert [event.status for event in result.trace if event.tool == "retrieve_evidence"] == [
         "invalid_arguments", "invalid_arguments",
     ]
+    assert [event.argument_diagnostic.code for event in result.trace if event.tool == "retrieve_evidence"] == [
+        "quarantined_id", "unindexed_or_unselected_id",
+    ]
 
 
 def test_cumulative_candidates_and_sources_are_hard_capped(dependencies):
@@ -433,3 +436,86 @@ def test_text_report_provenance_and_no_fabricated_citations(dependencies):
     assert "Status: failed (provider_error)" in text and "Assessment source: manual" in text
     assert "[insufficient] q1" in text and "References\n- None" in text
     assert item.evidence_id not in text and "Missing subquestions: q1, q2" in text
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_constructed_two_search_eligibility_reproduction(dependencies, valid):
+    model_calls = []
+
+    class Investigator:
+        async def complete(self, messages):
+            step = len(model_calls)
+            model_calls.append(step)
+            if step < 2:
+                return call("search_papers", {"query": f"rank {step}", "limit": 2}, f"search-{step}")
+            if step == 2:
+                latest = messages[-1]
+                assert [paper.paper_id for paper in latest.papers] == ["fixture-3", "fixture-4"]
+                eligibility = latest.retrieval_eligibility
+                assert eligibility.selection_limit == 2
+                assert eligibility.candidate_paper_ids == ("fixture-1", "fixture-2", "fixture-3", "fixture-4")
+                assert eligibility.eligible_paper_ids == ("fixture-1", "fixture-3")
+                assert eligibility.unavailable_paper_ids == ("fixture-2", "fixture-4")
+                return call("retrieve_evidence", {
+                    "query": "rank", "paper_ids": ["fixture-3" if valid else "fixture-4"], "k": 1,
+                }, "retrieval")
+            assert valid and messages[-1].retrieval.evidence[0].paper_id == "fixture-3"
+            return ModelReply(answer="Assess the fictional evidence.")
+
+    first = (PAPER, replace(PAPER, paper_id="fixture-2", abstract=None))
+    second = tuple(replace(PAPER, paper_id=f"fixture-{i}") for i in (3, 4))
+    batches = iter((first, second))
+
+    class ChangingPapers(Papers):
+        async def search_papers(self, query, year_from, year_to, limit):
+            return next(batches)
+
+    deps = dependencies(model=Investigator())
+    deps = replace(deps, registry=registry_for(ChangingPapers(), "synthetic", evidence=deps.store), strict_model_output=True)
+    result = run(deps)
+    if valid:
+        assert result.report.status == "complete"
+        assert [item.paper_id for item in result.report.evidence] == ["fixture-3"]
+        assert len(model_calls) == 4
+    else:
+        assert result.report.termination == "provider_error"
+        assert len(model_calls) == 3 and not result.report.evidence
+        rejected = result.trace[-2]
+        assert rejected.call_ordinal == 3 and rejected.eligible_id_count == 2
+        assert rejected.argument_diagnostic.code == "unindexed_or_unselected_id"
+        assert rejected.argument_diagnostic.canonical_ids_valid is True
+        assert rejected.argument_diagnostic.selected_membership_valid is False
+
+
+def test_failed_refresh_removes_prior_index_eligibility(dependencies, monkeypatch):
+    papers = iter(((PAPER,), (replace(PAPER, abstract="Changed public test abstract."),)))
+    snapshots = []
+
+    class RefreshingPapers(Papers):
+        async def search_papers(self, query, year_from, year_to, limit):
+            return next(papers)
+
+    class Investigator:
+        async def complete(self, messages):
+            snapshots.append(messages[-1].retrieval_eligibility)
+            if len(snapshots) <= 2:
+                return search(f"search-{len(snapshots)}")
+            return retrieve()
+
+    deps = dependencies(model=Investigator())
+    ingest = deps.store.ingest
+
+    def fail_refresh(paper):
+        if paper != PAPER:
+            raise RuntimeError("private index detail")
+        return ingest(paper)
+
+    monkeypatch.setattr(deps.store, "ingest", fail_refresh)
+    deps = replace(deps, registry=registry_for(RefreshingPapers(), "synthetic", evidence=deps.store), strict_model_output=True)
+    result = run(deps)
+    assert snapshots[1].eligible_paper_ids == ("fixture-1",)
+    assert snapshots[2].eligible_paper_ids == ()
+    assert snapshots[2].unavailable_paper_ids == ("fixture-1",)
+    assert any(event.failure_kind == "evidence_backend" for event in result.trace)
+    assert "private index detail" not in repr(result)
+    assert result.selected_count == 1 and not result.report.evidence

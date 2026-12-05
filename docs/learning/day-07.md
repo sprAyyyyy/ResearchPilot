@@ -181,3 +181,12 @@ without dispatching that search.
 
 Explain the tradeoff between retaining a whole-run reservation and reducing
 it after each response.
+
+### Day 7C incident exercise
+
+Trace a paper through search observation, candidate enrollment, successful
+indexing and retrieval eligibility. Reproduce the two-search regression
+and use the sanitized trace to explain why its synthetic retrieval failed.
+Explain why a current eligible list still requires a host-side membership
+check, and why two MCP searches can translate into more than two HTTP
+attempts.

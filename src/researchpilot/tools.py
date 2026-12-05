@@ -73,18 +73,21 @@ GET_PAPER_SPEC = {
 
 def _retrieval_spec(synthetic: bool) -> dict:
     corpus = "fictional fixtures" if synthetic else "OpenAlex abstracts"
+    canonical = "fixture-<id>" if synthetic else "openalex:W<positive integer>"
+    pattern = r"^fixture-[A-Za-z0-9_-]{1,100}$" if synthetic else r"^openalex:W[1-9][0-9]{0,19}$"
     return {
         "type": "function",
         "function": {
             "name": RETRIEVE_NAME,
-            "description": f"Retrieve source spans from pre-ingested {corpus} using selected stable paper IDs.",
+            "description": f"Retrieve source spans from indexed {corpus}. Use only IDs in the latest eligible_paper_ids.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1, "maxLength": MAX_QUERY_LENGTH},
                     "paper_ids": {
                         "type": "array", "minItems": 1, "maxItems": MAX_PAPER_IDS,
-                        "uniqueItems": True, "items": {"type": "string", "minLength": 1, "maxLength": 120},
+                        "description": f"Unique canonical {canonical} IDs from the current eligible set.",
+                        "uniqueItems": True, "items": {"type": "string", "maxLength": 120, "pattern": pattern},
                     },
                     "k": {"type": "integer", "minimum": 1, "maximum": MAX_K},
                 },
@@ -134,15 +137,70 @@ def _parse_object(raw: str, *, limit: int = 2048) -> dict:
     return fields
 
 
+@dataclass(frozen=True, slots=True)
+class ArgumentDiagnostic:
+    code: str
+    field: str | None = None
+    expected: str | None = None
+    requested_id_count: int | None = None
+    canonical_ids_valid: bool | None = None
+    selected_membership_valid: bool | None = None
+
+
+class EvidenceArgumentError(ValueError):
+    def __init__(self, diagnostic: ArgumentDiagnostic) -> None:
+        self.diagnostic = diagnostic
+        super().__init__(diagnostic.code)
+
+
 def parse_evidence_arguments(
     raw: str, request: ResearchRequest, corpus: Literal["academic", "synthetic"],
 ) -> EvidenceArguments:
-    args = EvidenceArguments(**_parse_object(raw, limit=MAX_EVIDENCE_ARGUMENTS))
-    if len(args.paper_ids) > request.max_papers:
-        raise ValueError("Selection exceeds the request paper budget")
-    for paper_id in args.paper_ids:
-        validate_paper_id(paper_id, corpus)
-    return args
+    if len(raw) > MAX_EVIDENCE_ARGUMENTS:
+        raise EvidenceArgumentError(ArgumentDiagnostic("arguments_too_long", expected="bounded JSON object"))
+    try:
+        fields = json.loads(raw, object_pairs_hook=_unique_fields)
+    except (json.JSONDecodeError, RecursionError):
+        raise EvidenceArgumentError(ArgumentDiagnostic("malformed_json", expected="JSON object")) from None
+    except ValueError:
+        raise EvidenceArgumentError(ArgumentDiagnostic("invalid_json_object", expected="unique object fields")) from None
+    if not isinstance(fields, dict):
+        raise EvidenceArgumentError(ArgumentDiagnostic("invalid_argument_type", expected="JSON object"))
+    ids = fields.get("paper_ids")
+    count = len(ids) if isinstance(ids, list) else None
+
+    def reject(code, field=None, expected=None, canonical=None):
+        raise EvidenceArgumentError(ArgumentDiagnostic(code, field, expected, count, canonical))
+
+    required = ("query", "paper_ids", "k")
+    for field in required:
+        if field not in fields:
+            reject("missing_field", field)
+    if fields.keys() != set(required):
+        reject("extra_field", expected="query, paper_ids, k")
+    query, k = fields["query"], fields["k"]
+    try:
+        validate_text(query, "Retrieval query", MAX_QUERY_LENGTH)
+        query.encode("utf-8")
+    except (ValueError, TypeError):
+        reject("invalid_query", "query", f"nonblank UTF-8 string up to {MAX_QUERY_LENGTH} characters")
+    if type(k) is not int or not 1 <= k <= MAX_K:
+        reject("invalid_k", "k", f"integer from 1 to {MAX_K}")
+    if not isinstance(ids, list) or not ids:
+        reject("invalid_id_list", "paper_ids", "nonempty array of canonical strings")
+    if len(ids) > min(request.max_papers, MAX_PAPER_IDS):
+        reject("paper_budget_exceeded", "paper_ids", f"at most {min(request.max_papers, MAX_PAPER_IDS)} IDs")
+    if any(type(paper_id) is not str for paper_id in ids):
+        reject("invalid_id_type", "paper_ids", "array of strings")
+    try:
+        for paper_id in ids:
+            validate_text(paper_id, "Paper ID", 120)
+            validate_paper_id(paper_id, corpus)
+    except (ValueError, TypeError):
+        reject("noncanonical_id", "paper_ids", "canonical IDs in the current corpus", False)
+    if len(set(ids)) != len(ids):
+        reject("duplicate_ids", "paper_ids", "unique canonical IDs", True)
+    return EvidenceArguments(query, ids, k)
 
 
 def parse_search_arguments(raw: str, request: ResearchRequest) -> SearchArguments:

@@ -15,6 +15,7 @@ from urllib.parse import unquote
 import httpx
 
 from .academic import normalize_work, openalex_id
+from .academic_accounting import ACADEMIC_DISPATCH, ACADEMIC_HTTP_LIMIT
 from .cache import PaperCache
 from .schemas import FatalAcademicError, Paper, validate_filters, validate_text
 
@@ -52,6 +53,7 @@ class OpenAlexProvider:
         timeout_seconds: float = 10,
         deadline_seconds: float = 30,
         refresh_singletons: bool = False,
+        account_event: Callable[[int, int, str, str], None] | None = None,
     ) -> None:
         if type(retries) is not int or not 0 <= retries <= 3:
             raise ValueError("OpenAlex retries must be between 0 and 3")
@@ -63,6 +65,8 @@ class OpenAlexProvider:
         self._cache_event = cache_event
         self._retries = retries
         self._refresh_singletons = refresh_singletons
+        self._account_event = account_event
+        self._http_attempts = 0
         self._timeout = timeout_seconds
         self._deadline = deadline_seconds
         # HTTPX logs URLs at INFO. HTTP Core debug events can include response headers.
@@ -76,6 +80,8 @@ class OpenAlexProvider:
         papers = self._cache.get("openalex", identity)
         if self._cache_event is not None:
             self._cache_event("miss" if papers is None else "hit")
+        if papers is not None and self._account_event is not None:
+            self._account_event(ACADEMIC_DISPATCH.get(), 0, "cache_hit", "hit")
         return papers
 
     def _store(self, identity: tuple, papers: tuple[Paper, ...]) -> None:
@@ -208,6 +214,15 @@ class OpenAlexProvider:
             if remaining <= 0:
                 raise OpenAlexError("deadline")
             delay = 0.25 * 2**attempt
+            account = self._account_event
+            kind = "quota" if path == "/rate-limit" else "search_page" if path == "/works" else "singleton"
+            outcome = "failed"
+            if account is not None:
+                if self._http_attempts >= ACADEMIC_HTTP_LIMIT:
+                    raise OpenAlexFatalError("academic_quota_unverified", "academic_http_attempt_limit")
+                self._http_attempts += 1
+                ordinal, dispatch = self._http_attempts, ACADEMIC_DISPATCH.get()
+                account(dispatch, ordinal, kind, "started")
             token = _sensitive_http.set(True)
             try:
                 async with self._client.stream(
@@ -217,6 +232,7 @@ class OpenAlexProvider:
                     payload = await self._read_json(response) if response.status_code in (200, 429) else {}
                     status = response.status_code
                     if status == 200:
+                        outcome = "response"
                         return payload
                     if status == 429 and payload.get("reason") == "daily_budget":
                         raise OpenAlexFatalError("academic_free_quota_exhausted", "daily_quota_exhausted")
@@ -228,12 +244,17 @@ class OpenAlexProvider:
                         raise OpenAlexError(f"http_{status}")
                     error = "rate_limited" if status == 429 else f"http_{status}"
                     delay = max(delay, _retry_after(response.headers.get("Retry-After")))
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
             except httpx.TimeoutException:
                 error = "network_timeout"
             except httpx.RequestError:
                 error = "network_error"
             finally:
                 _sensitive_http.reset(token)
+                if account is not None:
+                    account(dispatch, ordinal, kind, outcome)
             if attempt == self._retries:
                 raise OpenAlexError(error)
             if delay >= deadline - loop.time():
