@@ -139,7 +139,7 @@ def main() -> None:
             ordinal = args.run
         args.output.mkdir(mode=0o700, parents=False, exist_ok=False)
         try:
-            result = asyncio.run(ResearchService(academic=access).research(
+            result = asyncio.run(ResearchService(academic=access, evidence_first=not args.recover_run_1).research(
                 ResearchRequest(QUESTIONS[ordinal - 1]), "academic", operator_run=True,
             ))
         except (Exception, KeyboardInterrupt) as exc:

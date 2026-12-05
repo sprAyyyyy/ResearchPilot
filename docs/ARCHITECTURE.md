@@ -370,3 +370,11 @@ ceiling to the grant identity and atomically enforces cumulative
 reservations. Each model attempt is recorded before transmission. Failed
 usage validation or an unresolved outcome closes model admission, and
 the graph stops while retaining only deterministically validated evidence.
+
+### Day 7E phased academic workflow
+
+The [evidence-first design](demo/day-07e/EVIDENCE_FIRST_DESIGN.md) adds a
+discovery window, bounded selection, host retrieval and coverage checks.
+A shared budget protects synthesis and final verification, and current
+evidence is structurally checked again at report composition. The host
+does local retrieval outside provider conversation messages.

@@ -241,3 +241,11 @@ historical grant, status and billing records unchanged. Recovery uses the
 existing attempt audit and model meter under a new run ID. The aggregate
 estimate is USD 4.947456, leaving USD 0.052544 under the original USD 5.00
 ceiling. The admission remains consumed after interruption or failure.
+
+### Day 7E evidence-first decision
+
+Move new academic workflows to bounded candidate discovery and
+host-controlled dense retrieval before synthesis. Reserve two model
+opportunities for synthesis and verification. Preserve the original
+incident recovery implementation, cumulative financial controls and frozen
+synthetic evaluation. Independent review determines scientific correctness.
