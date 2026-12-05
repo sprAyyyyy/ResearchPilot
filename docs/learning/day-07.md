@@ -133,3 +133,25 @@ and reported token counts support reconciliation without storing content.
 The evaluator separately records whether a citation is internally
 consistent, locally attested and independently matched to frozen source
 text. A valid self-generated hash only supports internal consistency.
+
+## Day 7B preparation walkthrough
+
+`academic_http.py` constructs the client with the trusted HTTPS proxy and CA
+settings. `mcp_integration/client.py` forwards the relevant settings and the
+OpenAlex binding to the academic child. `application/live.py` defines the
+proposed grant and keeps the billing blocker in place. The unchanged
+persistence layer records immutable terms and cumulative reservations.
+
+The offline missing-CA regression reproduces a sanitized setup failure.
+The loopback proxy regression observes a CONNECT request and verifies that
+the client reports the proxy denial without a direct fallback.
+
+1. **Why did the former configuration miss the Cloud proxy?** HTTPX ignores
+   environment proxy and CA settings with `trust_env=False`.
+2. **What does the context window establish?** It describes model capacity.
+   The grant still requires a provider-supported upper bound on billed input.
+3. **Why check quota inside the MCP child?** It validates the account and
+   route used by the tool before model requests and uncached searches.
+
+Reproduce the loopback proxy demo and explain the tradeoff between explicit
+transport settings and broad environment inheritance.

@@ -9,11 +9,11 @@ import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 
-import httpx
 from mcp import stdio_server, types
 from mcp.server.lowlevel import Server
 
 from ..academic import AcademicProvider
+from ..academic_http import academic_http_client
 from ..cache import PaperCache
 from ..openalex import OpenAlexProvider
 from ..retrieval import evidence_in_scope
@@ -121,7 +121,7 @@ async def main(mode: Mode) -> None:
     if not key:
         raise ValueError("OpenAlex API key required")
     cache = PaperCache(Path(".cache/mcp-openalex.sqlite3"), 86_400)
-    async with httpx.AsyncClient(trust_env=False) as client:
+    async with academic_http_client() as client:
         provider = OpenAlexProvider(
             client, api_key=key, cache=cache, retries=0, timeout_seconds=3, deadline_seconds=7,
             refresh_singletons=True,

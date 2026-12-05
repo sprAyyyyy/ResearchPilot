@@ -4,6 +4,7 @@ Overall gate is **blocked** pending Day 7B validation and owner review.
 
 | Requirement | Status | Evidence |
 |---|---|---|
+| Merged Day 7A main and post-merge CI | Passed | `cd36dd58d1160e9912026df9510ae917a2fb0b1e`, [Offline checks](https://github.com/sprAyyyyy/ResearchPilot/actions/runs/47443064556) |
 | Merged Day 6 reference and post-merge CI | Passed | Main at `a802c432135de5cd550b52122b3b0a1cf273c593`, [Offline checks](https://github.com/sprAyyyyy/ResearchPilot/actions/runs/47433846736) |
 | Academic adapter, stdio MCP, LangGraph, Chroma and exports | Passed offline | Mocked model and OpenAlex HTTP with local fixture embeddings; pinned offline MiniLM loading covered independently |
 | Default synthetic mode and report lifecycle | Passed offline | Both locked regressions, seven offline demos, and focused API and Streamlit smokes passed |
@@ -29,12 +30,12 @@ and [endpoint reference](https://developers.openai.com/api/reference/resources/c
 | Public question 1 | Which original paper introduced reciprocal rank fusion? |
 | Public question 2 | How do ColBERT and a single-vector dense retriever score document relevance? |
 | Runs and attempts | Two serial runs, one per exact question, at most eight model attempts per run |
-| Per-attempt input and output | 60,000 serialized UTF-8 bytes including messages and schemas, 65,536 estimated input tokens including framing allowance, at most 2,048 completion tokens |
-| Model estimate and approval | $0.933888 at 16 attempts, standard rates, no caching discount. Propose USD $0.94 authorization. This is an application estimate; reconcile it with provider billing. |
+| Per-attempt input and output | 60,000 serialized UTF-8 bytes including messages and schemas, 400,000 input tokens as a planning assumption, at most 2,048 completion tokens |
+| Model estimate and approval | $0.309216 per attempt, $2.473728 per run, $4.947456 for 16 attempts at standard rates without a caching discount. Proposed authorization is $5.00, pending billing verification. |
 | Other limits | 12 tool attempts, two additional search rounds, 180 s graph deadline, 20 s model request timeout, and no automatic model or OpenAlex retries |
 | OpenAlex | One quota check and at most three search pages per search dispatch. Allow at most 49 API requests per run, 98 total and $0.072 in free daily quota for up to 72 search pages. Lookups and quota checks are free under the verified policy. |
 | Credentials and settings | `OPENAI_API_KEY`, `OPENALEX_API_KEY`, `LLM_PROVIDER=openai`, `LLM_MODEL=gpt-5.4-mini-2026-03-17`; operator-provided immutable question set, dated price, run/attempt limits and cache directory |
-| Network | Runtime egress only to `api.openai.com` and `api.openalex.org`. The current environment lacks the OpenAI API domain and its key binding. |
+| Network | Fixed provider destinations `api.openai.com` and `api.openalex.org`. The current restricted Cloud policy covers both with domain-scoped credential bindings. Live connectivity is pending. |
 | Local cache | `sentence-transformers/all-MiniLM-L6-v2` at `c9745ed1d9f207416be6d2e6f8de32d1f16199bf`. Provide through an approved cache before running. The snapshot was not found in the workspace or checked default cache locations. |
 
 OpenAlex policy was checked on 2026-12-04 Pacific time. Require an active free
@@ -78,12 +79,22 @@ tier can differ. The adapter checks the returned tier and model snapshot.
 `max_completion_tokens` includes reasoning tokens. The hard 60,000-byte
 limit covers the serialized messages, tool definitions and output schemas.
 It does not establish a bound on provider-added framing or tokenization.
-Treat 65,536 input tokens as an unverified proposal until an authoritative
-provider-specific bound covers the exact request format. Account-specific
-rates and the input bound remain unresolved at review time. The workflow
-requires the operator's verification dates before connecting. If verification
-is unavailable or the rates differ, stop and seek a revised authorization.
-The application estimate is not a provider-side billing guarantee.
+The 400,000-token context window supports planning. Public documentation does
+not establish that the billed Chat Completions input, including
+provider-added framing, is bounded by that window for this snapshot and tier.
+Project-specific rates and access remain pending. The operator CLI rejects
+both runs while `INPUT_BILLING_BOUND_VERIFIED` is false. Clearing it requires a
+reviewed revision with authoritative billing evidence, in addition to the
+operator attestations. The reported $5 monthly key limit is an additional
+provider-side control and does not establish a per-run ceiling.
+
+The estimate uses global Standard, one choice, full uncached rates and no
+hosted tools. OpenAlex is accounted for separately. The model page lists a
+10% regional uplift, which would yield $5.4422016 for 16 attempts. Fast and
+Flex/Batch have different rates and are outside the grant. Stop on any
+applicable rate or tier discrepancy and seek revised authorization.
+[Pricing](https://developers.openai.com/api/docs/pricing).
+
 
 After owner authorization, inject `OPENAI_API_KEY` and `OPENALEX_API_KEY`
 through a trusted operator environment. Configure `LLM_PROVIDER=openai`,
@@ -98,9 +109,17 @@ for both runs. Set `RESEARCHPILOT_PRICE_VERIFIED_ON`,
 operator checks. Preserve those dates and the grant terms between runs.
 Set `RESEARCHPILOT_LIVE_APPROVED=true` only after authorization.
 
-From the repository root, after installing the locked full profile:
+From the repository root, after installing the locked full profile, pass the
+Run 1 checklist below. Verify the approved SHA with `git rev-parse HEAD` and
+an empty `git status --porcelain`. Substitute operator-owned persistent
+private paths. Initialize the journal only once following authorization.
 
 ```sh
+umask 077
+export LLM_PROVIDER=openai LLM_MODEL=gpt-5.4-mini-2026-03-17
+export MAX_MODEL_CALLS=8 MAX_TOOL_CALLS=12 MAX_RESEARCH_RETRIES=2 RUN_TIMEOUT_SECONDS=180
+export RESEARCHPILOT_MINILM_CACHE=/private/researchpilot/hf
+export RESEARCHPILOT_LIVE_JOURNAL=/private/researchpilot/grant.sqlite3
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
 export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
 uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app \
@@ -137,14 +156,9 @@ these Chat Completions payloads and this snapshot was established.
 Owner options are to seek provider confirmation of an upper bound for the
 exact Chat Completions format, or separately approve a design change to
 Responses with an exact count for each unchanged generation payload.
-Before using the latter approach, verify counting endpoint access, pricing
-and whether counting calls fit the approved request allowance. A planning
-comparison using the advertised 400,000-token context and 2,048 output
-tokens at standard rates gives $0.309216 per request, $4.947456 for sixteen,
-or $0.927648 for three. This context-based comparison still needs billing
-confirmation and three requests are insufficient for the current two-run
-proposal. The current USD 0.94 proposal remains in force. No counting or
-compatibility requests were sent.
+The second option requires separate owner approval and verification of
+counting charges and quotas. Day 7B retains Chat Completions and the live
+blocker. No counting or compatibility requests were sent.
 
 A fatal academic outcome stops the workflow and suspends the journal.
 The private SQLite journal is the evidence of record for unresolved
@@ -152,3 +166,131 @@ attempts. Inspect run and attempt state before any manual reconciliation.
 The CLI writes a sanitized failure artifact on a best-effort basis after it
 has created an output directory. Report rejection and interruption never
 refund the reserved estimate.
+
+### MiniLM cache recovery
+
+The checked workspace and default Hugging Face cache have no approved
+snapshot. Obtain separate owner approval before downloading. Use the
+restricted route through `huggingface.co` and `us.aws.cdn.hf.co` with Xet
+disabled. The effective weight redirect remains unverified for this
+environment. Stop if the proxy denies the route or the destination changes.
+
+Missing files and expected sizes are `model.safetensors` (90,868,376 bytes),
+`tokenizer.json` (466 kB), `vocab.txt` (232 kB), `config.json` (612 bytes),
+`config_sentence_transformers.json` (116 bytes), `modules.json` (349 bytes),
+`sentence_bert_config.json` (53 bytes), `special_tokens_map.json` (112 bytes),
+`tokenizer_config.json` (350 bytes) and `1_Pooling/config.json` (190 bytes).
+[Pinned Hugging Face file tree](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/c9745ed1d9f207416be6d2e6f8de32d1f16199bf).
+
+```sh
+# Requires separate download approval and a private persistent cache root.
+umask 077
+env -u HF_HUB_OFFLINE -u TRANSFORMERS_OFFLINE \
+  HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_TELEMETRY=1 \
+  uv run --locked --offline --extra rag --extra semantic hf download \
+  sentence-transformers/all-MiniLM-L6-v2 \
+  --revision c9745ed1d9f207416be6d2e6f8de32d1f16199bf \
+  --cache-dir "${RESEARCHPILOT_MINILM_CACHE:?}" \
+  --include model.safetensors tokenizer.json vocab.txt config.json \
+    config_sentence_transformers.json modules.json sentence_bert_config.json \
+    special_tokens_map.json tokenizer_config.json 1_Pooling/config.json
+```
+
+Run the offline integrity and inference check before opening the journal.
+The production adapter requires local files, CPU, safetensors and disabled
+remote code. It validates the 384-dimensional finite unit vectors.
+
+```sh
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 \
+  uv run --locked --offline --extra rag --extra semantic python - <<'PY'
+import hashlib
+import os
+from pathlib import Path
+
+from researchpilot.embeddings import MINILM_MODEL, MINILM_REVISION, MiniLMEmbedding
+
+cache = Path(os.environ["RESEARCHPILOT_MINILM_CACHE"]).resolve()
+snapshot = cache / ("models--" + MINILM_MODEL.replace("/", "--")) / "snapshots" / MINILM_REVISION
+weights = snapshot / "model.safetensors"
+expected = "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db"
+with weights.open("rb") as handle:
+    if weights.stat().st_size != 90_868_376 or hashlib.file_digest(handle, "sha256").hexdigest() != expected:
+        raise SystemExit("Pinned MiniLM weight failed integrity verification")
+model = MiniLMEmbedding(cache)
+model.embed(["Local embedding verification."])
+print(model.identity, snapshot)
+PY
+```
+
+### OpenAlex preflight
+
+Obtain separate authorization for one free authenticated quota lookup. Use
+the same private operator environment as the academic child, with shell
+tracing off. The quota endpoint reports the singleton rate. The script prints
+only a sanitized pass/fail status.
+
+```sh
+uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app python - <<'PY'
+import asyncio
+import logging
+import os
+
+from researchpilot.academic_http import academic_http_client
+from researchpilot.openalex import OpenAlexProvider
+
+logging.disable(logging.CRITICAL)
+
+async def check():
+    try:
+        async with academic_http_client() as client:
+            provider = OpenAlexProvider(
+                client, api_key=os.environ["OPENALEX_API_KEY"].strip(),
+                retries=0, timeout_seconds=3, deadline_seconds=7,
+            )
+            await provider.preflight_free_run(max_searches=12)
+    except Exception:
+        raise SystemExit("OpenAlex preflight failed. Stop before Run 1.") from None
+    print("OpenAlex free-quota preflight passed")
+
+asyncio.run(check())
+PY
+```
+
+Require $1 daily budget, zero prepaid balance, zero singleton price and
+enough free quota for 36 search pages ($0.036 at the published rate).
+Confirm current account pacing and pricing. The separate free lookup is
+outside the run. The child repeats the check before model use and counts it
+within the 49-request run ceiling. That ceiling covers one initial check
+and up to 12 dispatches of one quota check and three search pages each.
+Confirmed authentication, quota or paid-usage risk ends the run immediately.
+
+### Run 1 authorization checklist
+
+- [ ] Owner approves the exact Run 1 question, model, default tier and monetary terms.
+- [ ] Confirm project access, actual pricing and authoritative billed-input bound.
+- [ ] Review and commit the verified billing-gate change. Confirm a clean checkout.
+- [ ] Confirm approved HTTPS proxy, CA and credential substitution on the intended routes.
+- [ ] Verify the pinned MiniLM hash, CPU load and finite 384-dimensional unit vectors.
+- [ ] Pass separately authorized OpenAlex preflight and record actual verification dates.
+- [ ] Confirm a new private durable journal path outside the repository and fresh private output directory.
+- [ ] Run only ordinal 1 and reconcile its artifacts before any second-run decision.
+
+### Run 1 independent scientific review
+
+Keep expected answers and review labels in private reviewer materials
+outside the investigator's prompt and retrieval corpus. Record pass, fail
+or insufficient evidence with reasons.
+
+| Check | Independent review |
+|---|---|
+| Original RRF publication | Verify independently from publisher or proceedings records that the cited work introduced RRF. Distinguish surveys and later uses. |
+| Bibliographic identity | Match title, author order, year, venue and DOI. Verify resolution and identity. |
+| Excerpt fidelity and source | Compare exact text and offsets to the independent source version. Record access level and unverified excerpts. |
+| Claim support | Trace each claim to evidence and source IDs. Grade supported, partial, contradicted or unsupported, including uncited statements. |
+| Scope and abstention | Confirm abstract-only limitations. Check appropriate abstention, false abstention and unwarranted certainty. |
+| Tool selection | Check tool names, arguments and order against objectives and observations. Record rejected and failed attempts. |
+| Requests and tokens | Reconcile model attempts, tool calls, OpenAlex quota/search/lookup requests, token counts and unknown usage. |
+| Cost and termination | Compare actual provider charges with the reserved estimate. Record status, termination reason and discrepancies. |
+
+Classify the output as exploratory validation and keep it outside held-out
+evaluation metrics.

@@ -958,3 +958,14 @@ offline demos, the two Day 6 app smoke tests, nine academic integration tests,
 sixteen focused review tests and the frozen replay exited 0. The corrected
 cancellation regression cancels the owning service task during the mocked
 HTTP request and checks both the persisted attempt and run outcomes.
+
+## Day 7B live validation preparation
+
+Cloud reports the published version active with restricted egress and both
+domain-scoped secret bindings present. The HTTPS proxy and readable CA
+bundle construct the academic HTTPX client offline. Local proxy and mocked
+HTTP checks exercise the configuration. The pinned pretrained MiniLM cache
+is missing in the checked locations. The [release gate](RELEASE_GATE.md)
+contains conditional cache, preflight, execution and scientific review
+procedures. Project rates and the input billing bound remain pending. The
+one-shot CLI blocks research before creating output or dispatching a run.

@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import httpx
 
+from ..academic_http import academic_http_client
 from ..config import Settings, load_settings
 from ..embeddings import FakeEmbedding, MiniLMEmbedding
 from ..local_work import local_work, local_work_scope
@@ -138,7 +139,7 @@ class ResearchService:
                             store = self._store_factory(Path(directory), embedding, corpus)
                             try:
                                 transport = (
-                                    httpx.AsyncClient(trust_env=False, transport=self._model_transport)
+                                    academic_http_client(self._model_transport)
                                     if meter else nullcontext()
                                 )
                                 async with transport as client, provider.connect():
