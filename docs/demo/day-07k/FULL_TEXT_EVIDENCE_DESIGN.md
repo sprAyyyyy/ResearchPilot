@@ -153,3 +153,33 @@ B and C as unadmitted and unauthorized, and the blind question as unbound.
 The authoritative journal and archive were unavailable in the recent
 diagnostic executor. This offline task neither inspected nor recovered them.
 No production authorization, index or cache was changed.
+
+### PR #17 retraction and hosted PDF verification
+
+On the reviewed implementation, a confirmed retraction with a changed
+abstract entered vector publication before committing quarantine. Injecting a
+publication failure reproduced retrieval of the previously indexed abstract
+and PDF excerpts. Manifest v3 now validates the record's canonical identity and
+corpus provenance, then commits the quarantine row and deletion of attached PDF
+manifests in a single SQLite transaction before vector work. Both evidence
+classes become ineligible. Later cached observations cannot publish a revision
+or re-enable full-text import. Vector cleanup is attempted after commit. Cleanup
+errors still propagate, and stale vectors cannot pass retrieval or validation.
+A failing authoritative transaction propagates its SQLite error and rolls back
+the invalidation. Ordinary PDF revision failure still retains the prior valid
+revision. Failure-injection regressions exercise retrieval and validation,
+cleanup failure, reopen, later cached metadata, re-import and source isolation.
+
+The full GitHub-hosted profile installs Ubuntu's signed `poppler-utils` and
+`util-linux` packages using the runner's official repositories. It verifies the
+three absolute executable paths and records the Ubuntu and runner image,
+package versions, and all three tool versions. Package versions may vary with
+official repository updates. The full test step requires the actual local
+parser; the lightweight suite keeps it optional. Local verification reused
+`pdfinfo` and `pdftotext` 25.03.0 and `prlimit` 2.41.5, with no package
+installation. The offline comparisons use actual Poppler and Chroma,
+FakeEmbedding and scripted semantic judgments.
+
+The parser keeps its existing resource limits. The subprocess limits
+address space, time, outputs and core dumps; isolation does not provide a
+separate kernel or a complete operating-system sandbox for hostile PDFs.

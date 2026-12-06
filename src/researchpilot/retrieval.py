@@ -5,7 +5,7 @@ import math
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -240,12 +240,19 @@ class ChromaEvidenceStore:
 
     def ingest(self, paper: Paper) -> tuple[DocumentChunk, ...]:
         """Publish a complete source revision after all its vectors are durable."""
+        if self._full_text and paper.is_retracted is True:
+            ingest_abstract(replace(paper, abstract=None), self.corpus)
+            # Publish the authoritative tombstone before touching the vector store.
+            self.quarantine_paper(paper.paper_id)
+            return ()
         source = ingest_abstract(paper, self.corpus)
         chunks = chunk_document(
             source, self._embedding.offsets, self._config, self._embedding.identity.content_tokens,
         ) if source else ()
         active_ids = {chunk.chunk_id for chunk in chunks}
         with self._transaction() as db:
+            if self._blocked(db, paper.paper_id):
+                return ()
             existing = self._load(db, paper.paper_id)
             if existing is None or active_ids != existing[1].keys():
                 self._publish_vectors(chunks)
@@ -264,8 +271,6 @@ class ChromaEvidenceStore:
             )):
                 db.execute("DELETE FROM full_documents WHERE collection = ? AND paper_id = ?",
                            (self.collection_name, paper.paper_id))
-            if self._full_text and paper.is_retracted is True:
-                db.execute("INSERT OR IGNORE INTO quarantined VALUES (?, ?)", (self.collection_name, paper.paper_id))
         self._prune(paper.paper_id)
         return chunks
 
@@ -379,7 +384,9 @@ class ChromaEvidenceStore:
         # Re-read the active manifest under the lock to avoid pruning a newer revision.
         with self._transaction() as db:
             current = self._load(db, paper_id)
-            if self._full_text:
+            if self._blocked(db, paper_id):
+                active = ()
+            elif self._full_text:
                 active = (current[1].keys() | self._active_chunks(db, current).keys()) if current else ()
             else:
                 active = current[1].keys() if current else ()

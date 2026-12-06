@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -341,3 +342,82 @@ async def compare_evidence(tmp_path, pdf_parser, chroma, case, pages, query, req
                 "logical_tool_attempts": budget.tool_calls, "latency_ms": round((perf_counter() - started) * 1000, 2),
             }
             print("DAY07K_EVIDENCE " + json.dumps(metrics, sort_keys=True))
+
+
+@pytest.mark.parametrize("failure", ["publish", "cleanup"])
+def test_pdf_retraction_is_durable_across_vector_failures(tmp_path, pdf_parser, chroma, monkeypatch, failure):
+    data = parsed(tmp_path, pdf_parser)
+    source = paper()
+    path = tmp_path / "index"
+
+    def assert_excluded(store, hits):
+        assert not store.retrieve_evidence("lantern", [source.paper_id], 10).evidence
+        assert all(not store.validate_evidence(hit) for hit in hits)
+        with pytest.raises(ValueError, match="indexed paper"):
+            store.ingest_full_text(binding(data), data)
+
+    with closing(chroma(path, FakeEmbedding(), "synthetic", full_text=True)) as store:
+        store.ingest(source)
+        store.ingest_full_text(binding(data), data)
+        hits = store.retrieve_evidence("lantern", [source.paper_id], 10).evidence
+        assert {bool(hit.pdf) for hit in hits} == {False, True}
+        assert all(store.validate_evidence(hit) for hit in hits)
+
+        def fail(*args, **kwargs):
+            raise RuntimeError(f"simulated vector {failure} failure")
+
+        target, method = (store, "_publish_vectors") if failure == "publish" else (store._collection, "delete")
+        with monkeypatch.context() as injection:
+            injection.setattr(target, method, fail)
+            error = None
+            try:
+                store.ingest(replace(source, is_retracted=True, abstract="A different abstract requires new vectors."))
+            except RuntimeError as exc:
+                error = str(exc)
+            assert_excluded(store, hits)
+            assert error == ("simulated vector cleanup failure" if failure == "cleanup" else None)
+
+    with closing(chroma(path, FakeEmbedding(), "synthetic", full_text=True)) as store:
+        assert_excluded(store, hits)
+        assert not store.ingest(source)
+        assert_excluded(store, hits)
+
+
+def test_pdf_retraction_rejects_bad_provenance_and_stays_scoped(tmp_path, pdf_parser, chroma):
+    data = parsed(tmp_path, pdf_parser)
+    source = paper()
+    with closing(chroma(tmp_path / "index", FakeEmbedding(), "synthetic", full_text=True)) as store:
+        store.ingest(source)
+        store.ingest_full_text(binding(data), data)
+        hits = store.retrieve_evidence("lantern", [source.paper_id], 10).evidence
+        assert {bool(hit.pdf) for hit in hits} == {False, True}
+        for malformed in (replace(source, paper_id="invalid"), replace(source, provider="openalex")):
+            with pytest.raises(ValueError):
+                store.ingest(replace(malformed, is_retracted=True))
+        store.ingest(replace(source, paper_id="fixture-unrelated", is_retracted=True))
+        assert all(store.validate_evidence(hit) for hit in hits)
+        assert {hit.evidence_id for hit in store.retrieve_evidence("lantern", [source.paper_id], 10).evidence} == {
+            hit.evidence_id for hit in hits
+        }
+
+
+def test_pdf_retraction_reports_authoritative_write_failure(tmp_path, pdf_parser, chroma):
+    data = parsed(tmp_path, pdf_parser)
+    source = paper()
+    with closing(chroma(tmp_path / "index", FakeEmbedding(), "synthetic", full_text=True)) as store:
+        store.ingest(source)
+        store.ingest_full_text(binding(data), data)
+        hits = store.retrieve_evidence("lantern", [source.paper_id], 10).evidence
+        assert {bool(hit.pdf) for hit in hits} == {False, True}
+        with store._transaction() as db:
+            db.execute("""
+                CREATE TRIGGER reject_document_removal BEFORE DELETE ON full_documents
+                BEGIN SELECT RAISE(ABORT, 'simulated manifest failure'); END
+            """)
+        with pytest.raises(sqlite3.IntegrityError, match="simulated manifest failure"):
+            store.ingest(replace(source, is_retracted=True))
+        # A failed transaction cannot claim successful invalidation or prune current evidence.
+        assert all(store.validate_evidence(hit) for hit in hits)
+        assert {hit.evidence_id for hit in store.retrieve_evidence("lantern", [source.paper_id], 10).evidence} == {
+            hit.evidence_id for hit in hits
+        }
