@@ -249,3 +249,12 @@ host-controlled dense retrieval before synthesis. Reserve two model
 opportunities for synthesis and verification. Preserve the original
 incident recovery implementation, cumulative financial controls and frozen
 synthetic evaluation. Independent review determines scientific correctness.
+
+### Day 7F-A prospective authorization
+
+Keep the two historical reservations and an additive versioned grant in the
+same journal. Adopt a USD 50 application estimated ceiling, three fixed slots
+and a USD 4 per-slot ceiling. Separate immutable grant terms, a write-once blind
+binding and fresh execution attestations. A single SQLite write transaction
+consumes a slot and reserves its estimate. Reuse the strict model meter and
+Day 7E graph. Unresolved and fatal outcomes require independent review.

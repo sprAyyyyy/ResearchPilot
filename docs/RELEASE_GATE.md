@@ -373,3 +373,11 @@ live validation and fresh owner authorization. Use the reviewed
 [scientific validation protocol](demo/day-07e/SCIENTIFIC_VALIDATION_PROTOCOL.md).
 No prospective budget is active. Keep Day 7 pending
 review. The release gate stays closed.
+
+### Day 7F-A prospective gate
+
+The [prospective operator procedure](demo/day-07f/EXPERIMENT_AUTHORIZATION.md)
+requires separate production provisioning authorization, a reviewed clean
+revision, verified local MiniLM, fresh pricing/account/free-quota checks and
+explicit generation approval for one exact question and slot. All three
+scientific assessments and provider billing reconciliation remain pending.

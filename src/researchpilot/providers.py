@@ -151,6 +151,7 @@ class OpenAIProvider:
         observe_usage: Callable[[object], None] | None = None,
         on_configuration_error: Callable[[], None] | None = None,
         on_outcome: Callable[[str], None] | None = None,
+        observe_identity: Callable[[object, object], None] | None = None,
     ) -> None:
         if (
             not 1 <= max_output_tokens <= 16_384 or not 1 <= max_input_bytes <= 262_144
@@ -167,6 +168,7 @@ class OpenAIProvider:
         self._observe_usage = observe_usage
         self._on_configuration_error = on_configuration_error
         self._on_outcome = on_outcome
+        self._observe_identity = observe_identity
         self._client = client
         self._model = model
         self._api_key = api_key
@@ -261,9 +263,13 @@ class OpenAIProvider:
                 except (ValueError, RecursionError):
                     value = None
                 envelope = value if isinstance(value, dict) else {}
-                self._observe_usage(envelope.get("usage"))
                 identity = envelope.get("model")
-                if isinstance(identity, str) and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", identity):
+                if self._observe_identity is not None:
+                    self._observe_identity(identity, envelope.get("service_tier"))
+                self._observe_usage(envelope.get("usage"))
+                if isinstance(identity, str) and (
+                    identity == self.model or (self._observe_identity is None and re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", identity))
+                ):
                     self.reported_model = identity
                 if self._service_tier is not None and (
                     envelope.get("service_tier") != self._service_tier or identity != self.model

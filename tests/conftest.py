@@ -61,3 +61,33 @@ def recovery_incident_factory(monkeypatch, tmp_path):
             )
         return journal, access, old_access
     return make
+
+
+@pytest.fixture
+def prospective_incident(recovery_incident_factory, tmp_path):
+    from researchpilot.application import experiments
+
+    journal, recovery_access, old = recovery_incident_factory(paper_key="mock-key")
+    historical = recovery_access()
+    meter = historical.reserve(QUESTIONS[0], run_id=experiments.RECOVERY_RUN, operator_run=True)
+    for _ in range(8):
+        meter.before_request()
+        meter.observe_usage({"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125})
+        meter.finish_attempt("response")
+    historical.finish_run(meter.run_id, "partial", "model_limit", locked=False)
+    revision = "a" * 40
+    today = experiments.pacific_today()
+    billing = BillingAuthorization("owner_accepted_estimate", today, True, pricing_basis="standard_global")
+
+    def access(slot="A", question=None, **changes):
+        settings = replace(historical.settings, max_model_calls=12)
+        execution = experiments.ExperimentApproval(
+            slot, question if question is not None else experiments.SLOTS.get(slot) or "Synthetic placeholder?",
+            revision, True, True, today,
+        )
+        return experiments.ExperimentAccess(
+            settings, tmp_path, journal=journal, execution=replace(execution, **changes),
+            price=Price(APPROVED_MODEL, *STANDARD_RATES, today), quota_verified_on=today, billing=billing,
+        )
+
+    return journal, revision, access, old

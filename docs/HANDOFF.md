@@ -1055,3 +1055,13 @@ later relevant and earlier conflicting excerpts. Fatal host retrieval
 errors stop the workflow. Ordinary backend failures stop the current
 batch and keep valid evidence available to the existing bounded gap policy.
 See the [design and verification details](demo/day-07e/EVIDENCE_FIRST_DESIGN.md#independent-review-remediation).
+
+### Day 7F-A prospective authorization
+
+Review the [design and future operator commands](demo/day-07f/EXPERIMENT_AUTHORIZATION.md).
+The implementation appends prospective records to synthetic copies of the
+historical shape for regression testing. The private authoritative journal and
+archived Run 1 snapshot are unchanged. Freeze the reviewed execution revision,
+obtain separate provisioning approval, then obtain fresh per-run attestations
+and generation approval for each slot. The independent reviewer supplies C
+after the freeze.

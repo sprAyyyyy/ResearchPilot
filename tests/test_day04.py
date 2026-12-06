@@ -991,6 +991,18 @@ def test_academic_fatal_stops_paid_stdio(monkeypatch, tmp_path, processes, scena
     reason="requires the full application profile",
 )
 def test_evidence_first_academic_stdio_chroma_application(monkeypatch, tmp_path):
+    _evidence_first_application(monkeypatch, tmp_path)
+
+
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
+    reason="requires the full application profile",
+)
+def test_prospective_evidence_first_academic_stdio_chroma_application(monkeypatch, tmp_path, prospective_incident):
+    _evidence_first_application(monkeypatch, tmp_path, prospective_incident)
+
+
+def _evidence_first_application(monkeypatch, tmp_path, incident=None):
     """Mock upstream model and paper HTTP while running the real host workflow."""
     import os
     from datetime import date
@@ -998,11 +1010,12 @@ def test_evidence_first_academic_stdio_chroma_application(monkeypatch, tmp_path)
 
     import httpx
 
-    from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, LiveApproval, Price
+    from researchpilot.application.academic import APPROVED_MODEL, AcademicAccess, AcademicUnavailable, LiveApproval, Price
     from researchpilot.application.service import ResearchService
     from researchpilot.embeddings import MiniLMEmbedding
     from researchpilot.model_research import EVIDENCE_FIRST_PROMPT_VERSION
 
+    prospective = incident is not None
     peer = _start_academic_peer(monkeypatch, tmp_path, "review_experimental")
     question = "What academic retrieval topic does the mock abstract mention?"
     today = date.today()
@@ -1010,12 +1023,22 @@ def test_evidence_first_academic_stdio_chroma_application(monkeypatch, tmp_path)
         "LLM_PROVIDER": "openai", "LLM_MODEL": APPROVED_MODEL, "OPENAI_API_KEY": "model-placeholder",
         "OPENALEX_API_KEY": "mock-key", "MAX_RESEARCH_RETRIES": "0",
     })
-    journal = tmp_path / "grant.sqlite3"
+    journal = tmp_path / "baseline-grant.sqlite3"
     AcademicAccess.initialize_journal(journal)
     grant = LiveApproval(
         "openai", APPROVED_MODEL, frozenset({question}), 1, 8, 60_000, 65_536, 2048, Decimal("1"),
         Price(APPROVED_MODEL, Decimal("0.75"), Decimal("4.50"), today), today, 49, today,
     )
+    access = AcademicAccess(grant, settings, tmp_path, journal=journal)
+    if prospective:
+        from researchpilot.application import experiments
+        from researchpilot.application.live import _export_result
+
+        journal, revision, build_access, _ = incident
+        experiments.provision(journal, revision, approved=True)
+        # The fixture already consumed Run 1B, and the mock investigator receives the fixed question.
+        question = experiments.SLOTS["A"]
+        access = build_access()
     calls = []
 
     def respond(request):
@@ -1040,6 +1063,9 @@ def test_evidence_first_academic_stdio_chroma_application(monkeypatch, tmp_path)
                     "arguments": json.dumps({"query": f"academic retrieval {len(calls)}", "limit": 1}),
                 },
             }])
+        elif schema == "evidence_gaps":
+            assert prospective and content["evidence"]
+            message["content"] = json.dumps({"missing_objectives": [], "conflicting_objectives": []})
         elif schema == "evidence_synthesis":
             assert content["sources_metadata"][0]["paper_id"] == "openalex:W123"
             assert content["evidence"][0]["excerpt"] == "Academic retrieval"
@@ -1061,21 +1087,37 @@ def test_evidence_first_academic_stdio_chroma_application(monkeypatch, tmp_path)
         })
 
     minilm = os.getenv("RESEARCHPILOT_TEST_MINILM_CACHE")
+    if minilm:
+        access.cache_dir = Path(minilm)
     service = ResearchService(
-        academic=AcademicAccess(grant, settings, Path(minilm) if minilm else tmp_path, journal=journal),
+        academic=access,
         embedding_factory=MiniLMEmbedding if minilm else lambda _: FakeEmbedding(),
         model_transport=httpx.MockTransport(respond),
     )
-    stored = asyncio.run(service.research(ResearchRequest(question), "academic"))
+    if prospective:
+        assert not service.academic_enabled
+        with pytest.raises(AcademicUnavailable):
+            asyncio.run(service.research(ResearchRequest(question), "academic"))
+    stored = asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=prospective))
     report = stored.run.report
-    assert calls == ["research_plan", None, None, "evidence_synthesis", "research_assessment"]
+    assert calls == ["research_plan", None, None, *(["evidence_gaps"] if prospective else []),
+                     "evidence_synthesis", "research_assessment"]
     assert report.status == "complete"
     assert len(report.evidence) == 1
     assert all(finding.evidence_ids == (report.evidence[0].evidence_id,) for finding in report.findings)
     assert report.execution["prompt_version"] == EVIDENCE_FIRST_PROMPT_VERSION
-    assert report.execution["provider_attempts"] == 5
+    assert report.execution["provider_attempts"] == (6 if prospective else 5)
     if minilm:
         assert report.execution["embedding"]["dimension"] == 384
     assert report.execution["academic_http_accounting"]["http_attempts"] == 5
     assert peer.read_text().splitlines() == ["/rate-limit", "/rate-limit", "/works", "/rate-limit", "/works"]
     assert any(e.node == "evidence_acquisition" and e.status == "retrieved" for e in stored.run.trace)
+
+    if prospective:
+        assert "recovery" not in report.execution
+        assert report.execution["experiment"]["slot"] == "A"
+        assert report.execution["aggregate_estimated_ceiling_usd"] == "50.00"
+        assert experiments.status(journal)["admissions"] == [("A", stored.run_id, "complete", report.termination, 0)]
+        _export_result(tmp_path, stored)
+        assert json.loads((tmp_path / "report.json").read_text())["status"] == "complete"
+        assert (tmp_path / "report.md").stat().st_size > 0

@@ -132,6 +132,11 @@ class ResearchService:
                         async with local_work_scope():
                             if academic:
                                 meter = academic.reserve(request.question, run_id=run_id, operator_run=operator_run)
+                                if meter.experiment is not None and (
+                                    not self._evidence_first or self._phase_policy != PhasePolicy()
+                                    or request != ResearchRequest(request.question)
+                                ):
+                                    raise AcademicUnavailable("academic_experiment_workflow_invalid")
                                 if environ.get("OPENALEX_API_KEY", "").strip() != academic.settings.openalex_api_key:
                                     raise AcademicUnavailable("academic_credentials_required")
                                 try:
@@ -163,6 +168,7 @@ class ResearchService:
                                             before_request=meter.before_request, observe_usage=meter.observe_usage,
                                             service_tier=meter.price.service_tier, on_configuration_error=meter.reject_configuration,
                                             on_outcome=meter.finish_attempt,
+                                            observe_identity=meter.observe_identity if meter.experiment else None,
                                         )
                                         dependencies = Dependencies(
                                             model, ModelPlanner(model), ModelAssessor(model), registry, store,
