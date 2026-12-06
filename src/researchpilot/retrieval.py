@@ -4,22 +4,24 @@ import json
 import math
 import sqlite3
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
 
 from .documents import (
-    Access, Chunking, Corpus, DocumentChunk, SourceDocument, chunk_document,
-    ingest_abstract, make_chunk, sha256, stable_id, validate_paper_id,
+    Access, Chunking, Corpus, DocumentChunk, LocalPDFBinding, PDFLocator, SourceDocument, chunk_document,
+    full_text_pages, ingest_abstract, make_chunk, sha256, stable_id, validate_paper_id,
 )
 from .embeddings import EmbeddingProvider, checked_vectors
+from .full_text import MAX_CHUNKS, MAX_DOCUMENTS, FullTextAccess, ParsedPDF, PDFPage
 from .schemas import Paper, validate_filters, validate_text
 
 MAX_K = 10
 MAX_PAPER_IDS = 20
 MAX_QUERY_LENGTH = 500
 MANIFEST_VERSION = 2
+FULL_TEXT_MANIFEST_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,7 +32,7 @@ class Evidence:
     paper_id: str
     excerpt: str
     source_url: str | None
-    section: str
+    section: str | None
     start: int
     end: int
     content_sha256: str
@@ -45,6 +47,13 @@ class Evidence:
     score: float
     year: int | None
     is_retracted: bool | None
+    pdf: PDFLocator | None = None
+
+    def as_observation(self) -> dict:
+        result = asdict(self)
+        if self.pdf is None:
+            del result["pdf"]
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +105,7 @@ def _evidence(source: SourceDocument, chunk: DocumentChunk, rank: int, score: fl
         chunk.excerpt, source.source_url, source.section, chunk.start, chunk.end,
         chunk.content_sha256, source.content_sha256, source.access_level, source.provider,
         source.corpus, source.doi, source.retrieved_at, source.license, rank, score, source.year, source.is_retracted,
+        source.pdf,
     )
 
 
@@ -104,6 +114,7 @@ class ChromaEvidenceStore:
 
     def __init__(
         self, path: Path, embedding: EmbeddingProvider, corpus: Corpus, config: Chunking = Chunking(),
+        *, full_text: bool = False,
     ) -> None:
         from chromadb import PersistentClient
         from chromadb.config import Settings
@@ -112,11 +123,19 @@ class ChromaEvidenceStore:
         if corpus not in ("academic", "synthetic") or identity.content_tokens <= config.overlap:
             raise ValueError("Invalid corpus or chunking configuration")
         self._corpus = corpus
+        self._full_text = full_text
         self._embedding = embedding
         self._config = config
         self._version = config.version(identity.content_tokens)
         descriptor = json.dumps([corpus, asdict(identity), self._version], sort_keys=True)
-        self.collection_name = "rp-v1-" + sha256(descriptor)
+        self.collection_name = ("rp-v2-" if full_text else "rp-v1-") + sha256(descriptor)
+        self._db_path = path / "sources.sqlite3"
+        self._manifest_version = FULL_TEXT_MANIFEST_VERSION if full_text else MANIFEST_VERSION
+        if self._db_path.exists():
+            with closing(sqlite3.connect(self._db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                self._validate_manifest(db)
+        elif full_text and path.exists() and any(path.iterdir()):
+            raise ValueError("Use a fresh directory for the offline full-text index")
         client = PersistentClient(
             path=str(path),
             settings=Settings(
@@ -125,7 +144,7 @@ class ChromaEvidenceStore:
         )
         self._client = client
         try:
-            self._initialize(client, path, descriptor)
+            self._initialize(client, descriptor)
         except BaseException:
             client.close()
             raise
@@ -134,7 +153,7 @@ class ChromaEvidenceStore:
         """Release the Chroma system before removing an owned index directory."""
         self._client.close()
 
-    def _initialize(self, client, path: Path, descriptor: str) -> None:
+    def _initialize(self, client, descriptor: str) -> None:
         self._collection = client.get_or_create_collection(
             self.collection_name, configuration={"hnsw": {"space": "cosine"}},
             embedding_function=None, metadata={"identity": descriptor},
@@ -144,16 +163,9 @@ class ChromaEvidenceStore:
             or self._collection.configuration_json["hnsw"]["space"] != "cosine"
         ):
             raise ValueError("Incompatible Chroma collection configuration")
-        self._db_path = path / "sources.sqlite3"
         self._batch_size = client.get_max_batch_size()
         with self._transaction() as db:
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version != MANIFEST_VERSION and (
-                version != 0 or db.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sources'"
-                ).fetchone()
-            ):
-                raise ValueError("Incompatible source manifest. Re-ingest papers into a fresh index directory.")
+            self._validate_manifest(db)
             db.execute("""
                 CREATE TABLE IF NOT EXISTS sources (
                     collection TEXT NOT NULL, paper_id TEXT NOT NULL,
@@ -161,7 +173,28 @@ class ChromaEvidenceStore:
                     PRIMARY KEY (collection, paper_id)
                 )
                 """)
-            db.execute(f"PRAGMA user_version = {MANIFEST_VERSION}")
+            if self._full_text:
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS full_documents (
+                        collection TEXT NOT NULL, paper_id TEXT NOT NULL, slot TEXT NOT NULL,
+                        binding TEXT NOT NULL, pdf TEXT NOT NULL, chunks TEXT NOT NULL,
+                        PRIMARY KEY (collection, paper_id, slot)
+                    )
+                    """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS quarantined (
+                        collection TEXT NOT NULL, paper_id TEXT NOT NULL,
+                        PRIMARY KEY (collection, paper_id)
+                    )
+                    """)
+            db.execute(f"PRAGMA user_version = {self._manifest_version}")
+
+    def _validate_manifest(self, db: sqlite3.Connection) -> None:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version != self._manifest_version and (
+            version != 0 or db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sources'").fetchone()
+        ):
+            raise ValueError("Incompatible source manifest. Re-ingest papers into a fresh index directory.")
 
     @property
     def corpus(self) -> Corpus:
@@ -193,6 +226,7 @@ class ChromaEvidenceStore:
             source.corpus != self.corpus or source.paper_id != paper_id
             or (source.provider, source.access_level) != labels or source.section != "abstract"
             or source.content_sha256 != sha256(source.text)
+            or source.pdf is not None
             or source.document_id != stable_id("doc", paper_id, source.section, source.content_sha256)
         ):
             raise ValueError("Invalid stored source provenance")
@@ -214,37 +248,145 @@ class ChromaEvidenceStore:
         with self._transaction() as db:
             existing = self._load(db, paper.paper_id)
             if existing is None or active_ids != existing[1].keys():
-                for index in range(0, len(chunks), self._batch_size):
-                    batch = chunks[index:index + self._batch_size]
-                    vectors = self._embed([chunk.excerpt for chunk in batch])
-                    self._collection.upsert(
-                        ids=[chunk.chunk_id for chunk in batch], embeddings=vectors,
-                        metadatas=[
-                            {"paper_id": chunk.paper_id, "chunk_id": chunk.chunk_id,
-                             "document_id": chunk.document_id, "content_sha256": chunk.content_sha256,
-                             "start": chunk.start, "end": chunk.end}
-                            for chunk in batch
-                        ],
-                    )
+                self._publish_vectors(chunks)
             if source and chunks:
                 db.execute(
                     "INSERT INTO sources VALUES (?, ?, ?, ?) ON CONFLICT(collection, paper_id) "
                     "DO UPDATE SET source = excluded.source, chunks = excluded.chunks",
-                    (self.collection_name, paper.paper_id, json.dumps(asdict(source)),
+                    (self.collection_name, paper.paper_id, json.dumps({key: value for key, value in asdict(source).items() if key != "pdf"}),
                      json.dumps([(chunk.chunk_id, chunk.start, chunk.end) for chunk in chunks])),
                 )
             else:
                 db.execute("DELETE FROM sources WHERE collection = ? AND paper_id = ?",
                            (self.collection_name, paper.paper_id))
+            if self._full_text and (not source or not chunks or not evidence_in_scope(source.year, source.is_retracted, None, None) or (
+                existing is not None and (existing[0].title, existing[0].doi) != (source.title, source.doi)
+            )):
+                db.execute("DELETE FROM full_documents WHERE collection = ? AND paper_id = ?",
+                           (self.collection_name, paper.paper_id))
+            if self._full_text and paper.is_retracted is True:
+                db.execute("INSERT OR IGNORE INTO quarantined VALUES (?, ?)", (self.collection_name, paper.paper_id))
+        self._prune(paper.paper_id)
+        return chunks
+
+    def _publish_vectors(self, chunks: Sequence[DocumentChunk]) -> None:
+        for index in range(0, len(chunks), self._batch_size):
+            batch = chunks[index:index + self._batch_size]
+            vectors = self._embed([chunk.excerpt for chunk in batch])
+            self._collection.upsert(
+                ids=[chunk.chunk_id for chunk in batch], embeddings=vectors,
+                metadatas=[
+                    {"paper_id": chunk.paper_id, "chunk_id": chunk.chunk_id,
+                     "document_id": chunk.document_id, "content_sha256": chunk.content_sha256,
+                     "start": chunk.start, "end": chunk.end}
+                    for chunk in batch
+                ],
+            )
+
+    def _blocked(self, db: sqlite3.Connection, paper_id: str) -> bool:
+        return self._full_text and db.execute(
+            "SELECT 1 FROM quarantined WHERE collection = ? AND paper_id = ?", (self.collection_name, paper_id),
+        ).fetchone() is not None
+
+    def quarantine_paper(self, paper_id: str) -> None:
+        """Exclude every document for this paper for the lifetime of this offline index."""
+        if not self._full_text:
+            raise ValueError("Quarantine requires the offline full-text index")
+        validate_paper_id(paper_id, self.corpus)
+        with self._transaction() as db:
+            db.execute("INSERT OR IGNORE INTO quarantined VALUES (?, ?)", (self.collection_name, paper_id))
+            db.execute("DELETE FROM full_documents WHERE collection = ? AND paper_id = ?", (self.collection_name, paper_id))
+        self._prune(paper_id)
+
+    def _additional_chunks(
+        self, db: sqlite3.Connection, parent: SourceDocument,
+    ) -> dict[str, tuple[SourceDocument, DocumentChunk]]:
+        result = {}
+        if not self._full_text:
+            return result
+        rows = db.execute(
+            "SELECT slot, binding, pdf, chunks FROM full_documents WHERE collection = ? AND paper_id = ? ORDER BY slot",
+            (self.collection_name, parent.paper_id),
+        ).fetchmany(MAX_DOCUMENTS + 1)
+        if len(rows) > MAX_DOCUMENTS:
+            raise ValueError("Stored document limit exceeded")
+        for slot, binding_json, pdf_json, chunks_json in rows:
+            binding_data, pdf_data = json.loads(binding_json), json.loads(pdf_json)
+            binding_data["access"] = FullTextAccess(**binding_data["access"])
+            pdf_data["pages"] = tuple(PDFPage(**page) for page in pdf_data["pages"])
+            binding = LocalPDFBinding(**binding_data)
+            if slot != binding.slot:
+                raise ValueError("Invalid stored document slot")
+            sources = {page.document_id: page for page in full_text_pages(parent, binding, ParsedPDF(**pdf_data))}
+            chunks = json.loads(chunks_json)
+            if not 1 <= len(chunks) <= MAX_CHUNKS:
+                raise ValueError("Invalid stored full-text chunk count")
+            for document_id, chunk_id, start, end in chunks:
+                source = sources[document_id]
+                chunk = make_chunk(source, start, end, self._version)
+                if chunk_id != chunk.chunk_id or chunk_id in result:
+                    raise ValueError("Invalid stored full-text chunk")
+                result[chunk_id] = (source, chunk)
+        return result
+
+    def _active_chunks(
+        self, db: sqlite3.Connection, stored: tuple[SourceDocument, dict[str, DocumentChunk]],
+    ) -> dict[str, tuple[SourceDocument, DocumentChunk]]:
+        parent, chunks = stored
+        if self._blocked(db, parent.paper_id) or not evidence_in_scope(parent.year, parent.is_retracted, None, None):
+            return {}
+        return {key: (parent, chunk) for key, chunk in chunks.items()} | self._additional_chunks(db, parent)
+
+    def ingest_full_text(self, binding: LocalPDFBinding, pdf: ParsedPDF) -> tuple[DocumentChunk, ...]:
+        """Attach one authorized revision to an existing indexed abstract."""
+        if not self._full_text:
+            raise ValueError("Local full text requires an offline full-text index")
+        with self._transaction() as db:
+            stored = self._load(db, binding.paper_id)
+            if (stored is None or self._blocked(db, binding.paper_id)
+                    or not evidence_in_scope(stored[0].year, stored[0].is_retracted, None, None)):
+                raise ValueError("Full text requires an eligible indexed paper")
+            pages = full_text_pages(stored[0], binding, pdf)
+            chunks: list[DocumentChunk] = []
+            for page in pages:
+                chunks.extend(chunk_document(
+                    page, self._embedding.offsets, self._config, self._embedding.identity.content_tokens,
+                    max_chunks=MAX_CHUNKS - len(chunks),
+                ))
+            if not chunks:
+                raise ValueError("No usable full-text evidence")
+            key = (self.collection_name, binding.paper_id, binding.slot)
+            other = db.execute(
+                "SELECT count(*) FROM full_documents WHERE collection = ? AND paper_id = ? AND slot != ?", key,
+            ).fetchone()[0]
+            if other >= MAX_DOCUMENTS:
+                raise ValueError("Paper full-text document limit exceeded")
+            records = json.dumps([(c.document_id, c.chunk_id, c.start, c.end) for c in chunks])
+            current = db.execute(
+                "SELECT chunks FROM full_documents WHERE collection = ? AND paper_id = ? AND slot = ?", key,
+            ).fetchone()
+            if current is None or current[0] != records:
+                self._publish_vectors(chunks)
+            db.execute(
+                "INSERT INTO full_documents VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(collection, paper_id, slot) "
+                "DO UPDATE SET binding = excluded.binding, pdf = excluded.pdf, chunks = excluded.chunks",
+                (*key, json.dumps(asdict(binding)), json.dumps(asdict(pdf)), records),
+            )
+        self._prune(binding.paper_id)
+        return tuple(chunks)
+
+    def _prune(self, paper_id: str) -> None:
         # Re-read the active manifest under the lock to avoid pruning a newer revision.
         with self._transaction() as db:
-            current = self._load(db, paper.paper_id)
-            active = current[1].keys() if current else ()
-            indexed = self._collection.get(where={"paper_id": paper.paper_id}, include=[])["ids"]
+            current = self._load(db, paper_id)
+            if self._full_text:
+                active = (current[1].keys() | self._active_chunks(db, current).keys()) if current else ()
+            else:
+                active = current[1].keys() if current else ()
+            indexed = self._collection.get(where={"paper_id": paper_id}, include=[])["ids"]
             stale = sorted(set(indexed).difference(active))
             for index in range(0, len(stale), self._batch_size):
                 self._collection.delete(ids=stale[index:index + self._batch_size])
-        return chunks
 
     def corpus_revision(self, paper_ids: Sequence[str]) -> str:
         """Hash current eligible manifest identities without running an embedding query."""
@@ -256,8 +398,17 @@ class ChromaEvidenceStore:
                     raise ValueError("Eligible paper is missing from the index")
                 source, chunks = current
                 identity = asdict(source)
-                del identity["retrieved_at"], identity["text"]
+                del identity["retrieved_at"], identity["text"], identity["pdf"]
                 identities.append((identity, sorted(chunks)))
+                if self._full_text:
+                    active = self._active_chunks(db, current)
+                    sources = {source.document_id: source for source, _ in active.values() if source.pdf}
+                    documents = []
+                    for document_id in sorted(sources):
+                        identity = asdict(sources[document_id])
+                        del identity["retrieved_at"], identity["text"]
+                        documents.append(identity)
+                    identities.append((documents, sorted(active)))
         return sha256(json.dumps(identities, separators=(",", ":")))
 
     def bound_host_query(self, query: str) -> str:
@@ -292,7 +443,7 @@ class ChromaEvidenceStore:
                 source, chunks = stored
                 if not evidence_in_scope(source.year, source.is_retracted, year_from, year_to):
                     continue
-                candidates.update((chunk_id, (source, chunk)) for chunk_id, chunk in chunks.items())
+                candidates.update(self._active_chunks(db, (source, chunks)))
             if not candidates:
                 return RetrievalResult(self.corpus, ())
             hits = self._collection.query(
@@ -319,17 +470,21 @@ class ChromaEvidenceStore:
     def validate_source_title(self, paper_id: str, title: str | None) -> bool:
         with self._transaction() as db:
             stored = self._load(db, paper_id)
-            return stored is not None and stored[0].title == title
+            return stored is not None and not self._blocked(db, paper_id) and stored[0].title == title
 
     def validate_evidence(self, evidence: Evidence) -> bool:
         with self._transaction() as db:
             stored = self._load(db, evidence.paper_id)
             if stored is None:
                 return False
-            source, chunks = stored
-            chunk = chunks.get(evidence.chunk_id)
+            active = self._active_chunks(db, stored).get(evidence.chunk_id)
+            if active is None:
+                return False
+            source, chunk = active
             return (
-                chunk is not None and evidence_in_scope(source.year, source.is_retracted, None, None)
+                (evidence.pdf is None or (isinstance(evidence.pdf, PDFLocator)
+                                          and type(evidence.pdf.physical_page) is int and evidence.pdf.physical_page > 0))
+                and evidence_in_scope(source.year, source.is_retracted, None, None)
                 and evidence.is_retracted is source.is_retracted
                 and type(evidence.year) is type(source.year)
                 and type(evidence.rank) is int and 1 <= evidence.rank <= MAX_K

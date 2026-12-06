@@ -1091,3 +1091,13 @@ Run the locked full profile with `pytest -q tests/test_day07h.py` to exercise
 the graph regressions. The authoritative journal and archive were unavailable
 in the approved environment. Keep the replay inputs and evaluator outputs
 private.
+
+### Day 7K-A local full-text evidence
+
+Use the locked full profile and
+`RESEARCHPILOT_REQUIRE_LOCAL_PDF=1 pytest -q -s tests/test_day07k.py`
+with the locally available Poppler and prlimit tools. The full-text store
+requires a fresh directory. Review the
+[design and offline comparison](demo/day-07k/FULL_TEXT_EVIDENCE_DESIGN.md)
+and the [proposed preflight](demo/day-07k/ACQUISITION_PREFLIGHT_PROTOCOL.md).
+The graph and application remain abstract-only.

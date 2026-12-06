@@ -74,6 +74,9 @@ class ResearchReport:
 
     def to_dict(self) -> dict:
         payload = asdict(self)
+        for row in payload["evidence"]:
+            if row["pdf"] is None:
+                del row["pdf"]
         if self.execution is None:
             del payload["execution"]
         for row, claim in zip(payload["findings"], self.findings, strict=True):

@@ -275,3 +275,12 @@ Track positions before candidate admission and keep the best position per
 canonical ID. Keep local ranking for the remaining opportunities and retain
 all existing evidence and slot limits.
 [Policy and comparative replay](demo/day-07j/RANK_PRESERVATION.md)
+
+## Day 7K-A local PDF evidence
+
+Use locally available Poppler under explicit resource bounds. An offline
+manifest v3 attaches page documents to an eligible abstract in a separate
+index. Publish whole PDF revisions by logical slot and validate evidence
+against the exact current source. Defer mixed-access graph and report
+integration to a separate review. See the
+[design and measured comparison](demo/day-07k/FULL_TEXT_EVIDENCE_DESIGN.md).

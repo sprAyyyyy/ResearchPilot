@@ -7,11 +7,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from .academic import openalex_id
+from .academic import normalize_doi, openalex_id
+from .full_text import MAX_CHARS, MAX_PAGES, NORMALIZATION, PARSER, FullTextAccess, ParsedPDF, page_text_sha256
 from .schemas import Paper
 
 Corpus = Literal["academic", "synthetic"]
-Access = Literal["abstract", "synthetic"]
+Access = Literal["abstract", "synthetic", "full_text"]
 Offsets = Callable[[str], list[tuple[int, int]]]
 
 
@@ -24,13 +25,40 @@ def stable_id(prefix: str, *values: str | int) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class LocalPDFBinding:
+    """Operator attestation associating exact local bytes with one catalog record."""
+
+    paper_id: str
+    corpus: Corpus
+    title: str
+    doi: str | None
+    slot: str
+    location: str
+    imported_at: str
+    expected_pdf_sha256: str
+    access: FullTextAccess
+
+
+@dataclass(frozen=True, slots=True)
+class PDFLocator:
+    physical_page: int
+    pdf_sha256: str
+    extracted_text_sha256: str
+    parser: str
+    parser_version: str
+    normalization: str
+    origin: Literal["local_import"]
+    access: FullTextAccess
+
+
+@dataclass(frozen=True, slots=True)
 class SourceDocument:
     document_id: str
     paper_id: str
     doi: str | None
     provider: Literal["openalex", "fixture"]
     source_url: str | None
-    section: str
+    section: str | None
     access_level: Access
     retrieved_at: str | None
     content_sha256: str
@@ -40,6 +68,7 @@ class SourceDocument:
     year: int | None
     is_retracted: bool | None
     title: str | None = None
+    pdf: PDFLocator | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +81,7 @@ class DocumentChunk:
     end: int
     content_sha256: str
     chunking_version: str
+    physical_page: int | None = None
 
 
 def validate_paper_id(paper_id: str, corpus: Corpus) -> None:
@@ -90,6 +120,39 @@ def ingest_abstract(paper: Paper, corpus: Corpus) -> SourceDocument | None:
     )
 
 
+def full_text_pages(parent: SourceDocument, binding: LocalPDFBinding, pdf: ParsedPDF) -> tuple[SourceDocument, ...]:
+    """Derive exact page identities under an eligible abstract and explicit byte binding."""
+    if (parent.access_level not in ("abstract", "synthetic") or parent.is_retracted is True
+            or (binding.paper_id, binding.corpus) != (parent.paper_id, parent.corpus)
+            or not parent.title or " ".join(binding.title.casefold().split()) != " ".join(parent.title.casefold().split())
+            or (binding.doi is not None and normalize_doi(binding.doi) is None)
+            or normalize_doi(binding.doi) != normalize_doi(parent.doi)
+            or not binding.access.permits_local_import
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", binding.slot)
+            or not 1 <= len(binding.location) <= 512 or not 1 <= len(binding.imported_at) <= 64
+            or any(ord(ch) < 32 for ch in binding.location + binding.imported_at)
+            or not re.fullmatch(r"[0-9a-f]{64}", pdf.pdf_sha256) or pdf.pdf_sha256 != binding.expected_pdf_sha256
+            or not re.fullmatch(r"[0-9][0-9.]{0,31}", pdf.parser_version)):
+        raise ValueError("Unverified local full-text association")
+    if (not 1 <= len(pdf.pages) <= MAX_PAGES
+            or sum(len(page.text) for page in pdf.pages) > MAX_CHARS
+            or any(type(page.number) is not int or page.number != number or "\f" in page.text
+                   for number, page in enumerate(pdf.pages, 1))
+            or pdf.text_sha256 != page_text_sha256(pdf.pages)):
+        raise ValueError("Invalid extracted PDF pages")
+    return tuple(
+        SourceDocument(
+            stable_id("pdf-page", parent.paper_id, binding.slot, pdf.pdf_sha256, pdf.text_sha256,
+                      PARSER, pdf.parser_version, NORMALIZATION, page.number),
+            parent.paper_id, parent.doi, parent.provider, binding.location, None, "full_text", binding.imported_at,
+            sha256(page.text), binding.access.license, parent.corpus, page.text, parent.year, parent.is_retracted,
+            parent.title, PDFLocator(page.number, pdf.pdf_sha256, pdf.text_sha256, PARSER, pdf.parser_version,
+                                     NORMALIZATION, "local_import", binding.access),
+        )
+        for page in pdf.pages if page.status == "text"
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Chunking:
     size: int = 180
@@ -110,11 +173,12 @@ def make_chunk(source: SourceDocument, start: int, end: int, version: str) -> Do
     return DocumentChunk(
         stable_id("chunk", source.document_id, start, end, version),
         source.document_id, source.paper_id, excerpt, start, end, sha256(excerpt), version,
+        source.pdf.physical_page if source.pdf else None,
     )
 
 
 def chunk_document(
-    source: SourceDocument, tokenize: Offsets, config: Chunking, token_limit: int,
+    source: SourceDocument, tokenize: Offsets, config: Chunking, token_limit: int, *, max_chunks: int | None = None,
 ) -> tuple[DocumentChunk, ...]:
     """Offsets are half-open Unicode code point offsets in SourceDocument.text."""
     size = min(config.size, token_limit)
@@ -134,6 +198,8 @@ def chunk_document(
             if last <= first:
                 raise ValueError("Tokenizer cannot encode a nonempty source slice within chunk size")
             end = spans[last][0]
+        if max_chunks is not None and len(chunks) >= max_chunks:
+            raise ValueError("Document chunk limit exceeded")
         chunks.append(make_chunk(source, start, end, config.version(token_limit)))
         if last == len(spans):
             break

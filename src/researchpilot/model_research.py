@@ -234,7 +234,7 @@ class ModelAssessor:
             "Metadata and abstracts do not establish full-paper review. Use insufficient when support is missing."
             + scientific,
             context if context is not None else
-            {"plan": [asdict(item) for item in plan], "draft": answer, "evidence": [asdict(item) for item in evidence]},
+            {"plan": [asdict(item) for item in plan], "draft": answer, "evidence": [item.as_observation() for item in evidence]},
             "research_assessment", _CLAIMS,
         )
         objectives = {item.id for item in plan}
