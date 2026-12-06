@@ -1065,3 +1065,12 @@ archived Run 1 snapshot are unchanged. Freeze the reviewed execution revision,
 obtain separate provisioning approval, then obtain fresh per-run attestations
 and generation approval for each slot. The independent reviewer supplies C
 after the freeze.
+
+### Day 7H scientific discovery
+
+Review the [diagnosis, design and constructed comparison](demo/day-07h/SCIENTIFIC_DISCOVERY_DESIGN.md).
+Reproduce it with the full locked profile and `pytest -q tests/test_day07h.py`.
+Set `RESEARCHPILOT_TEST_MINILM_CACHE` to the validated existing CPU cache to
+exercise the separate pretrained smoke. The preserved Experiment A result
+is partial with an appropriate abstention. Existing revision-bound grants
+supply no generation approval for this revision.

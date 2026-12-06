@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from time import monotonic
 from typing import Literal, Protocol, TypedDict
 
@@ -16,9 +16,14 @@ from langsmith import tracing_context
 from .academic import normalize_doi
 from .agent import RunBudget
 from .config import Settings
-from .documents import ingest_abstract
+from .discovery_policy import (
+    ResearchIntent, bibliographic_trace, candidate_rank, contribution_signal, ranking_signals, research_intent,
+    source_kind, terms, trace_text,
+)
+from .documents import ingest_abstract, sha256
 from .local_work import local_work
 from .model_research import AssessmentRejected
+from .openalex import SearchStrategy
 from .providers import ModelProvider, ModelResponseError, ModelTransportError
 from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
 from .retrieval import MAX_QUERY_LENGTH, ChromaEvidenceStore, Evidence, RetrievalResult, evidence_in_scope
@@ -135,6 +140,8 @@ class Dependencies:
     strict_model_output: bool = False
     evidence_roles: EvidenceRoles | None = None
     phase_policy: PhasePolicy = PhasePolicy()
+    scientific_discovery: bool = False
+    discovery_search_strategy: SearchStrategy = "broad"
 
 
 @dataclass(slots=True)
@@ -144,6 +151,8 @@ class _Context:
     investigation_calls: int = 0
     window_calls: int = 0
     gap_calls: int = 0
+    intent: ResearchIntent | None = None
+    retrieval_keys: set[tuple[str, str]] = field(default_factory=set)
 
     @property
     def usage(self) -> Usage:
@@ -203,12 +212,17 @@ async def planner(state: ResearchState, runtime: Runtime[_Context]):
             raise ValueError("Duplicate objectives")
     except ValueError:
         return _stop(state, context, "planner", "invalid_plan", started)
+    detail = None
+    if context.dependencies.scientific_discovery:
+        context.intent = research_intent(state["request"].question, objectives)
+        objectives = context.intent.core
+        detail = {"intent": context.intent.kind, "required": objectives, "auxiliary": context.intent.auxiliary}
     plan = tuple(Subquestion(f"q{index}", text.strip()) for index, text in enumerate(objectives, 1))
     missing = tuple(item.id for item in plan)
     prompt = InvestigationContext(tuple((item.id, item.objective) for item in plan), missing, _eligibility(state, {}))
     return _record(
         state, context, "planner", "planned", started,
-        plan=plan, missing=missing, messages=(state["request"], prompt),
+        plan=plan, missing=missing, messages=(state["request"], prompt), phase_detail=detail,
     )
 
 
@@ -249,7 +263,7 @@ def _in_scope(request: ResearchRequest, record: Paper | Evidence) -> bool:
 
 def _stage_papers(
     state: ResearchState, store: ChromaEvidenceStore, papers: tuple[Paper, ...],
-    search: SearchArguments | None, budget: RunBudget, *, defer_selection: bool = False,
+    search: SearchArguments | None, budget: RunBudget, *, defer_selection: bool = False, preserve_current: bool = False,
 ):
     candidates = {paper.paper_id: paper for paper in state["candidates"]}
     selected = dict.fromkeys(state["selected"])
@@ -292,6 +306,11 @@ def _stage_papers(
         candidates[paper.paper_id] = observed[paper.paper_id] = paper
         if known == paper and (paper.paper_id in selected or source is None):
             continue
+        previous_source = ingest_abstract(known, store.corpus) if preserve_current and known is not None else None
+        same_source = source is not None and previous_source is not None and (
+            replace(previous_source, retrieved_at=source.retrieved_at) == source
+        )
+        previous_evidence = tuple(item for item in sources.values() if item.paper_id == paper.paper_id) if same_source else ()
         sources = {key: item for key, item in sources.items() if item.paper_id != paper.paper_id}
         if source is None:
             selected.pop(paper.paper_id, None)
@@ -303,6 +322,10 @@ def _stage_papers(
             try:
                 if store.ingest(paper):
                     selected[paper.paper_id] = None
+                    for item in previous_evidence:
+                        current = replace(item, retrieved_at=source.retrieved_at)
+                        if store.validate_evidence(current):
+                            sources[current.evidence_id] = current
                 else:
                     selected.pop(paper.paper_id, None)
             except Exception:
@@ -349,6 +372,7 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     request = state["request"]
     name = call.name if call.name in deps.registry else "unrecognized_tool"
     result = None
+    returned = ()
     history = state["search_history"]
     search = None
     diagnostic = None
@@ -383,6 +407,8 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
             result = ToolResult(call.call_id, error="invalid_arguments")
     if result is None:
         result = await deps.registry.execute(call, request)
+    if context.intent and name in (SEARCH_NAME, "search_papers", "get_paper"):
+        returned = tuple(paper.paper_id for paper in result.papers[:20])
     updates = {}
     verified = ()
     index_failed = False
@@ -390,7 +416,7 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
         if result.papers:
             candidates, selected, evidence, observed, issues, index_failed = await local_work(
                 _stage_papers, state, deps.store, result.papers, search, context.budget,
-                defer_selection=deps.evidence_roles is not None,
+                defer_selection=deps.evidence_roles is not None, preserve_current=context.intent is not None,
             )
             updates = {"candidates": candidates, "selected": selected, "evidence": evidence, "source_issues": issues}
             result = replace(result, papers=observed)
@@ -449,7 +475,13 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
         phase_detail=(
             {"initiator": "model", "accepted": len(verified),
              "rejected": int(failure_kind in {"tool_argument_validation", "evidence_backend"}),
-             "eligible_paper_ids": result.retrieval_eligibility.eligible_paper_ids}
+             "eligible_paper_ids": result.retrieval_eligibility.eligible_paper_ids,
+             **({"returned_source_ids": returned, "search": {
+                 "strategy": deps.discovery_search_strategy, "query": trace_text(search.query, 250), "year_from": search.year_from,
+                 "year_to": search.year_to, "limit": search.limit,
+             } if search else None, **_phase_remaining(context),
+                 "tool_remaining": max(0, context.budget.settings.max_tool_calls - context.budget.tool_calls),
+             } if context.intent else {})}
             if deps.evidence_roles is not None else None
         ),
         termination=termination,
@@ -573,13 +605,22 @@ def _tokens(text: str) -> set[str]:
     return {word for word in re.findall(r"[^\W_]+", text.casefold()) if len(word) >= 3}
 
 
-def _select_candidates(state: ResearchState, store: ChromaEvidenceStore, budget: RunBudget):
+def _select_candidates(
+    state: ResearchState, store: ChromaEvidenceStore, budget: RunBudget, intent: ResearchIntent | None = None,
+    can_follow: bool = False,
+):
     query = _tokens(state["request"].question)
     objectives = tuple(_tokens(item.objective) for item in state["plan"] if item.id in state["missing"])
     eligible = dict.fromkeys(state["selected"])
     quarantine = {item.paper_id for item in state["source_issues"]}
     ranked = []
     decisions = []
+    signals = {}
+    required = tuple(item.objective for item in state["plan"] if item.id in state["missing"])
+    if intent:
+        required = required or intent.core
+        signals = {p.paper_id: ranking_signals(p, state["request"].question, required, intent)
+                   for p in state["candidates"]}
     for paper in state["candidates"]:
         key = paper.paper_id
         if key in quarantine or not _in_scope(state["request"], paper):
@@ -602,7 +643,17 @@ def _select_candidates(state: ResearchState, store: ChromaEvidenceStore, budget:
     # Retain one slot for follow-up when the initial window can still index evidence.
     initial = budget.search_rounds == 0 and budget.settings.max_research_retries > 0
     target = limit - 1 if initial and limit > 1 else limit
-    for score, paper in sorted(ranked, key=lambda entry: (-entry[0], entry[1].paper_id)):
+    if intent and budget.settings.max_research_retries:
+        remaining_windows = max(0, min(MAX_RESEARCH_ROUNDS, budget.settings.max_research_retries) - budget.search_rounds)
+        target = max(1, limit - remaining_windows) if can_follow else limit
+    covered = {i for key in eligible for i, value in enumerate(signals.get(key, {}).get("objective_coverage", ()))
+               if value >= 0.5}
+    ranked.sort(key=lambda entry: (-entry[0], entry[1].paper_id))
+    while ranked:
+        index = min(range(len(ranked)), key=lambda i: candidate_rank(
+            signals[ranked[i][1].paper_id], intent, ranked[i][1], covered,
+        )) if intent else 0
+        score, paper = ranked.pop(index)
         key = paper.paper_id
         if len(budget.selected_ids) >= target or monotonic() >= budget.expires_at:
             decision = "selection_or_time_limit"
@@ -616,16 +667,26 @@ def _select_candidates(state: ResearchState, store: ChromaEvidenceStore, budget:
                 decision = "indexed" if indexed else "no_indexed_chunks"
                 if indexed:
                     eligible[key] = None
-        decisions.append({"paper_id": key, "score": score, "decision": decision})
+                    if intent:
+                        covered.update(i for i, value in enumerate(signals[key]["objective_coverage"]) if value >= 0.5)
+        decisions.append({"paper_id": key, "decision": decision} | ({} if intent else {"score": score}))
+    if intent:
+        metadata = {p.paper_id: bibliographic_trace(p) for p in state["candidates"]}
+        decisions = [metadata[d["paper_id"]] | d | {"signals": signals[d["paper_id"]]} for d in decisions]
     return tuple(eligible), decisions
 
 
 async def candidate_selection(state: ResearchState, runtime: Runtime[_Context]):
     context = runtime.context
     started = monotonic()
-    selected, decisions = await local_work(_select_candidates, state, context.dependencies.store, context.budget)
+    selected, decisions = await local_work(
+        _select_candidates, state, context.dependencies.store, context.budget, context.intent,
+        bool(context.intent) and _can_discover(context),
+    )
     return _record(state, context, "candidate_selection", "ranked", started, selected=selected, phase_detail={
         "candidates": decisions, "eligible_paper_ids": selected, **_phase_remaining(context),
+        **({"index_slots_consumed": len(context.budget.selected_ids),
+            "tool_remaining": context.budget.settings.max_tool_calls - context.budget.tool_calls} if context.intent else {}),
     })
 
 
@@ -691,13 +752,34 @@ async def evidence_acquisition(state: ResearchState, runtime: Runtime[_Context])
     }
     eligible = _eligibility(state, {}).eligible_paper_ids
     attempts = []
-    queries = _retrieval_queries(state)[:deps.phase_policy.retrieval_queries_per_window] if eligible else ()
+    skips = []
+    revision = None
+    if context.intent and eligible:
+        try:
+            revision = await local_work(deps.store.corpus_revision, eligible)
+        except Exception:
+            return _record(state, context, "evidence_acquisition", "backend_error", started,
+                           failure_kind="evidence_backend", errors=(*state["errors"], "corpus_revision_unavailable"))
+        objectives = [item.objective for item in state["plan"] if item.id in state["missing"]]
+        # Least covered core objectives first. The question is a fallback and a second view.
+        objectives.sort(key=lambda text: max((len(terms(text) & terms(e.excerpt)) for e in ledger.values()), default=0))
+        queries = (*objectives, state["request"].question)
+    else:
+        queries = _retrieval_queries(state)[:deps.phase_policy.retrieval_queries_per_window] if eligible else ()
     bounded = dict.fromkeys([await local_work(deps.store.bound_host_query, query) for query in queries])
     for query in bounded:
         if not query:
             continue
-        if monotonic() >= context.budget.expires_at or not context.budget.take_tool():
+        query_id = sha256(" ".join(query.casefold().split()))
+        if revision is not None and (query_id, revision) in context.retrieval_keys:
+            skips.append({"query_id": query_id, "reason": "unchanged_query_and_corpus"})
+            continue
+        if len(attempts) >= deps.phase_policy.retrieval_queries_per_window or (
+            monotonic() >= context.budget.expires_at or not context.budget.take_tool()
+        ):
             break
+        if revision is not None:
+            context.retrieval_keys.add((query_id, revision))
         # Internal invocation uses registry validation without adding an assistant call or tool message.
         call = ToolCall("host-evidence", RETRIEVE_NAME, json.dumps({"query": query, "paper_ids": eligible, "k": 4}))
         result = await deps.registry.execute(call, state["request"])
@@ -708,6 +790,7 @@ async def evidence_acquisition(state: ResearchState, runtime: Runtime[_Context])
         except Exception:
             accepted = ()
             error = "tool_failure"
+        new_count = sum(item.evidence_id not in ledger for item in accepted)
         if error in ACADEMIC_FATAL_CODES:
             outcome, failure_kind, termination = "fatal_academic", "academic", error
         elif error in {"invalid_arguments", "unknown_tool"}:
@@ -723,10 +806,13 @@ async def evidence_acquisition(state: ResearchState, runtime: Runtime[_Context])
             ledger.update((item.evidence_id, item) for item in accepted)
         attempts.append({
             "initiator": "host", "tool_ordinal": context.budget.tool_calls,
-            "query": query, "retrieved_evidence_ids": tuple(item.evidence_id for item in accepted) if failure_kind is None else (),
+            "query": trace_text(query, MAX_QUERY_LENGTH) if context.intent else query,
+            "retrieved_evidence_ids": tuple(item.evidence_id for item in accepted) if failure_kind is None else (),
             "accepted": len(accepted) if failure_kind is None else 0,
             "rejected": len(proposals) if failure_kind is not None else 0,
             "error": error, "outcome": outcome,
+            **({"query_id": query_id, "new_evidence": new_count if failure_kind is None else 0,
+                "repeated_evidence": len(accepted) - new_count if failure_kind is None else 0} if context.intent else {}),
         })
         if failure_kind is not None:
             # Stop this batch after a backend error. Only existing gap policy may open a later window.
@@ -734,15 +820,19 @@ async def evidence_acquisition(state: ResearchState, runtime: Runtime[_Context])
                 state, context, "evidence_acquisition", outcome, started,
                 ids=tuple(ledger), evidence=tuple(ledger.values()), failure_kind=failure_kind,
                 errors=(*state["errors"], error or outcome), termination=termination,
-                phase_detail={"eligible_paper_ids": eligible, "attempts": attempts, "accepted_unique": len(ledger)},
+                phase_detail={"eligible_paper_ids": eligible, "attempts": attempts, "accepted_unique": len(ledger),
+                              **({"corpus_revision": revision, "skips": skips} if context.intent else {})},
             )
     status = "retrieved" if any(item["outcome"] == "retrieved" for item in attempts) else (
-        "empty" if attempts else "no_accepted_evidence"
+        "empty" if attempts else "unchanged_corpus" if skips else "no_accepted_evidence"
     )
     return _record(
         state, context, "evidence_acquisition", status, started,
         ids=tuple(ledger), evidence=tuple(ledger.values()), phase_detail={
             "eligible_paper_ids": eligible, "attempts": attempts, "accepted_unique": len(ledger),
+            **({"corpus_revision": revision, "skips": skips,
+                "tool_remaining": context.budget.settings.max_tool_calls - context.budget.tool_calls,
+                **_phase_remaining(context)} if context.intent else {}),
         },
     )
 
@@ -822,6 +912,19 @@ async def final_verification(state: ResearchState, runtime: Runtime[_Context]):
                        termination="invalid_assessment", rejected_batch=(exc.claims, exc.citations))
     except Exception as exc:
         return _stop(state, context, "final_verification", "provider_error", started, failure_kind=_model_failure_kind(exc))
+    if context.intent and context.intent.kind == "original_publication":
+        topic = terms(state["request"].question)
+        papers = {p.paper_id: p for p in state["candidates"]}
+        suitable = {
+            item.evidence_id for item in ledger
+            if source_kind(papers[item.paper_id]) not in {"generated_content_signal", "secondary_review_signal"}
+            and contribution_signal(item.excerpt, topic)
+        }
+        checked = tuple(
+            replace(claim, assessment="insufficient")
+            if claim.assessment == "supported" and not suitable.intersection(claim.evidence_ids) else claim
+            for claim in checked
+        )
     conflicts = {claim.subquestion_id for claim in checked if claim.assessment == "conflicting"}
     supported = tuple(claim for claim in checked if claim.assessment == "supported" and claim.subquestion_id not in conflicts)
     missing = _missing(state["plan"], supported)
@@ -958,6 +1061,8 @@ def build_graph():
 async def run_research(
     request: ResearchRequest, dependencies: Dependencies, settings: Settings, *, recursion_limit: int | None = None,
 ) -> ResearchRun:
+    if dependencies.scientific_discovery and dependencies.evidence_roles is None:
+        raise ValueError("Scientific discovery requires the evidence-first graph")
     model_registry = getattr(dependencies.model, "tool_registry", dependencies.registry)
     if model_registry is not dependencies.registry or RETRIEVE_NAME not in dependencies.registry:
         raise ValueError("The graph requires the host model's paper and local evidence registry")

@@ -378,3 +378,12 @@ discovery window, bounded selection, host retrieval and coverage checks.
 A shared budget protects synthesis and final verification, and current
 evidence is structurally checked again at report composition. The host
 does local retrieval outside provider conversation messages.
+
+### Day 7H development discovery
+
+An explicit graph dependency opts into the new discovery policy. It keeps
+core objectives in the existing evidence-first state, ranks within the
+existing index capacity and keys host retrieval novelty to the authoritative
+eligible-source manifest. The default operator and service workflows retain
+their frozen path and tool contracts.
+[Discovery design](demo/day-07h/SCIENTIFIC_DISCOVERY_DESIGN.md)

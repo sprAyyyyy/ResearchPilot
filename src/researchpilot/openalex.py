@@ -5,6 +5,7 @@ import json
 import logging
 import math
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -15,6 +16,7 @@ from urllib.parse import unquote
 import httpx
 
 from .academic import normalize_work, openalex_id
+from .academic_http import academic_http_client
 from .academic_accounting import ACADEMIC_DISPATCH, ACADEMIC_HTTP_LIMIT
 from .cache import PaperCache
 from .schemas import FatalAcademicError, Paper, validate_filters, validate_text
@@ -24,6 +26,8 @@ _FIELDS = (
     "id,doi,title,authorships,publication_year,abstract_inverted_index,cited_by_count,"
     "primary_location,open_access,is_retracted"
 )
+_SEARCH_FILTERS = {"title": "title.search", "title_abstract": "title_and_abstract.search"}
+SearchStrategy = Literal["broad", "title", "title_abstract"]
 _MAX_PAGES = 3
 _MAX_BODY = 4_000_000
 _sensitive_http = ContextVar("openalex_sensitive_http", default=False)
@@ -60,6 +64,7 @@ class OpenAlexProvider:
         if any(not math.isfinite(value) or value <= 0 for value in (timeout_seconds, deadline_seconds)):
             raise ValueError("OpenAlex timeouts must be finite and positive")
         self._client = client
+        self._search_strategy: SearchStrategy = "broad"
         self._api_key = api_key
         self._cache = cache
         self._cache_event = cache_event
@@ -73,6 +78,23 @@ class OpenAlexProvider:
         for name in ("httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2",
                      "httpcore.proxy", "httpcore.socks"):
             logging.getLogger(name).addFilter(_safe_http_log)
+
+    @property
+    def search_strategy(self) -> SearchStrategy:
+        return self._search_strategy
+
+    @classmethod
+    @asynccontextmanager
+    async def offline_discovery(
+        cls, transport: httpx.MockTransport, strategy: SearchStrategy, *, cache: PaperCache | None = None,
+    ):
+        """Compare same-endpoint search filters on mocked responses with zero retries."""
+        if not isinstance(transport, httpx.MockTransport) or strategy not in ("broad", *_SEARCH_FILTERS):
+            raise ValueError("Expected a mock transport and a supported discovery strategy")
+        async with academic_http_client(transport) as client:
+            provider = cls(client, retries=0, cache=cache)
+            provider._search_strategy = strategy
+            yield provider
 
     def _lookup(self, identity: tuple) -> tuple[Paper, ...] | None:
         if self._cache is None:
@@ -97,12 +119,21 @@ class OpenAlexProvider:
         query = query.strip()
         if self._api_key and self._api_key in query:
             raise ValueError("Query must not contain credentials")
+        strategy = self._search_strategy
+        if strategy != "broad" and any(char in query for char in ",:|!+\r\n"):
+            raise ValueError("Unsupported field-search characters")
         identity = ("search", query, year_from, year_to, limit)
+        if strategy != "broad":
+            identity = (*identity, strategy)
         cached = self._lookup(identity)
         if cached is not None:
             return cached
-        params = {"search": query, "per_page": str(limit), "select": _FIELDS}
+        params = {"per_page": str(limit), "select": _FIELDS}
         filters = []
+        if strategy == "broad":
+            params["search"] = query
+        else:
+            filters.append(f"{_SEARCH_FILTERS[strategy]}:{query}")
         if year_from is not None:
             filters.append(f"from_publication_date:{year_from:04d}-01-01")
         if year_to is not None:

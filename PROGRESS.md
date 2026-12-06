@@ -78,3 +78,8 @@ Day 7F-A adds an offline-tested prospective authorization path for three
 individually approved scientific experiments. The historical reservations and
 audit remain intact. The new USD 50 application estimated ceiling is a planning
 term. Production provisioning and all three experiments remain pending.
+
+Day 7H investigates Experiment A's appropriate abstention and adds an
+opt-in offline policy for intent-aware discovery and retrieval novelty.
+The frozen academic execution path and consumed A slot remain in place.
+[Design and constructed comparison](docs/demo/day-07h/SCIENTIFIC_DISCOVERY_DESIGN.md)

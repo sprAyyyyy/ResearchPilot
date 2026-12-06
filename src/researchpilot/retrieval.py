@@ -246,6 +246,20 @@ class ChromaEvidenceStore:
                 self._collection.delete(ids=stale[index:index + self._batch_size])
         return chunks
 
+    def corpus_revision(self, paper_ids: Sequence[str]) -> str:
+        """Hash current eligible manifest identities without running an embedding query."""
+        identities = []
+        with self._transaction() as db:
+            for paper_id in sorted(set(paper_ids)):
+                current = self._load(db, paper_id)
+                if current is None:
+                    raise ValueError("Eligible paper is missing from the index")
+                source, chunks = current
+                identity = asdict(source)
+                del identity["retrieved_at"], identity["text"]
+                identities.append((identity, sorted(chunks)))
+        return sha256(json.dumps(identities, separators=(",", ":")))
+
     def bound_host_query(self, query: str) -> str:
         """Fit a host-generated query to the active embedding tokenizer."""
         text = query[:MAX_QUERY_LENGTH].strip()
