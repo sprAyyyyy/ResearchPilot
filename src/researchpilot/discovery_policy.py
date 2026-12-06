@@ -17,7 +17,16 @@ _CONTRIBUTION = re.compile(r"\bwe (?:first )?(?:introduce|propose|present|develo
 _APPLICATION = re.compile(r"\b(?:we (?:use|apply|evaluate|benchmark|adopt)|using|based on|application of)\b", re.I)
 _GENERATED = re.compile(r"\b(?:autonomously generated|automatically generated|autonomous synthesis report|ai-generated)\b", re.I)
 _SECONDARY = re.compile(r"\b(?:systematic review|literature review|meta-analysis|a survey of)\b", re.I)
-_AUXILIARY = re.compile(r"^(?:count (?:the )?citations|trace citation history|collect citation context|list later reuses)\b", re.I)
+_SIMPLE_ORIGIN = re.compile(
+    r"(?:which (?:original |first )?(?:paper|publication|article|work) (?:first )?(?:introduced|proposed|described)"
+    r"|who (?:first )?(?:introduced|proposed|developed|invented)) [\w -]+[?.]?", re.I,
+)
+_SIMPLE_COMPARISON = re.compile(r"compare ([\w -]+?) (?:and|versus|vs\.?) ([\w -]+?)[?.]?", re.I)
+_QUALIFIER = re.compile(
+    r"\b(?:and|or|also|with|by|using|including|based|regarding|in|on|for|of|their|"
+    r"citations?|bibliometr\w*|cite\w*|impact|history|formula|metrics?|counts?)\b", re.I,
+)
+_CITATION_EXPANSION = re.compile(r"count (?:the )?citations[?.]?", re.I)
 _STOP = set("which what who when where how original first paper work article publication introduced proposed "
             "developed earliest describe described compare comparison versus difference between from with that this "
             "have has about method methods scientific study studies their they does and the for was were".split())
@@ -35,14 +44,26 @@ class ResearchIntent:
 
 
 def research_intent(question: str, proposed: tuple[str, ...]) -> ResearchIntent:
-    if _ORIGIN.search(question):
-        return ResearchIntent("original_publication", (question.strip(),), proposed)
-    kind: IntentKind = (
-        "method_comparison" if _COMPARE.search(question) or
-        re.search(r"\bhow do .+ and .+ (?:score|work|perform)\b", question, re.I) else "literature_synthesis"
-    )
-    auxiliary = tuple(text for text in proposed if _AUXILIARY.search(text))
-    return ResearchIntent(kind, tuple(text for text in proposed if text not in auxiliary) or (question.strip(),), auxiliary)
+    question = question.strip()
+    simple_origin = _SIMPLE_ORIGIN.fullmatch(question)
+    if simple_origin or _ORIGIN.search(question):
+        kind: IntentKind = "original_publication"
+    elif _COMPARE.search(question) or re.search(r"\bhow do .+ and .+ (?:score|work|perform)\b", question, re.I):
+        kind = "method_comparison"
+    else:
+        kind = "literature_synthesis"
+
+    # Optimize only clearly single-part requests. Keep the verbatim question as
+    # a required objective even when the planner omits or paraphrases a clause.
+    if simple_origin and not _QUALIFIER.search(question):
+        return ResearchIntent(kind, (question,), proposed)
+
+    comparison = _SIMPLE_COMPARISON.fullmatch(question)
+    auxiliary = ()
+    if comparison and not any(_QUALIFIER.search(part) for part in comparison.groups()):
+        auxiliary = tuple(text for text in proposed if _CITATION_EXPANSION.fullmatch(text.strip()))
+    core = tuple(text for text in proposed if text not in auxiliary and text.strip().casefold() != question.casefold())
+    return ResearchIntent(kind, (*core, question), auxiliary)
 
 
 def source_kind(paper: Paper) -> str:
@@ -59,8 +80,8 @@ def source_kind(paper: Paper) -> str:
 def contribution_signal(excerpt: str, topic: set[str]) -> bool:
     """Look for a contribution linked to the requested topic in the recorded text.
 
-    This is a conservative suitability signal, not an attestation of priority.
-    The verifier still has to assess the exact claim against the evidence.
+    Use this as a ranking signal. The verifier assesses the exact claim against
+    the evidence regardless of the wording used in the excerpt.
     """
     for match in _CONTRIBUTION.finditer(excerpt):
         phrase = re.split(r"[.!?;]|\b(?:using|based on|which uses|built on|to apply)\b",

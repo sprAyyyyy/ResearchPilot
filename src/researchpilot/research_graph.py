@@ -17,8 +17,7 @@ from .academic import normalize_doi
 from .agent import RunBudget
 from .config import Settings
 from .discovery_policy import (
-    ResearchIntent, bibliographic_trace, candidate_rank, contribution_signal, ranking_signals, research_intent,
-    source_kind, terms, trace_text,
+    ResearchIntent, bibliographic_trace, candidate_rank, ranking_signals, research_intent, terms, trace_text,
 )
 from .documents import ingest_abstract, sha256
 from .local_work import local_work
@@ -902,9 +901,12 @@ async def final_verification(state: ResearchState, runtime: Runtime[_Context]):
                            errors=(*state["errors"], "snapshot_invalidated"))
         if not context.budget.take_model():
             return _stop(state, context, "final_verification", "model_limit", started)
+        # The revised plan always ends with the full user request. The semantic
+        # verifier must assess its complete scope, including omitted planner clauses.
+        scope = {"required_question_id": state["plan"][-1].id} if context.intent else {}
         claims = await deps.assessor.verify(
             state["request"], state["plan"], state["answer"], ledger, state["candidates"], state["missing"],
-            state["coverage_conflicts"],
+            state["coverage_conflicts"], **scope,
         )
         checked = _reconcile(state["plan"], claims, ledger)
     except AssessmentRejected as exc:
@@ -912,19 +914,15 @@ async def final_verification(state: ResearchState, runtime: Runtime[_Context]):
                        termination="invalid_assessment", rejected_batch=(exc.claims, exc.citations))
     except Exception as exc:
         return _stop(state, context, "final_verification", "provider_error", started, failure_kind=_model_failure_kind(exc))
-    if context.intent and context.intent.kind == "original_publication":
-        topic = terms(state["request"].question)
-        papers = {p.paper_id: p for p in state["candidates"]}
-        suitable = {
-            item.evidence_id for item in ledger
-            if source_kind(papers[item.paper_id]) not in {"generated_content_signal", "secondary_review_signal"}
-            and contribution_signal(item.excerpt, topic)
-        }
-        checked = tuple(
-            replace(claim, assessment="insufficient")
-            if claim.assessment == "supported" and not suitable.intersection(claim.evidence_ids) else claim
-            for claim in checked
-        )
+    if context.intent:
+        required_id = state["plan"][-1].id
+        complete_assessments = [claim for claim in checked if claim.subquestion_id == required_id]
+        if len(complete_assessments) > 1:
+            checked = tuple(
+                replace(claim, assessment="insufficient")
+                if claim.subquestion_id == required_id and claim.assessment == "supported" else claim
+                for claim in checked
+            )
     conflicts = {claim.subquestion_id for claim in checked if claim.assessment == "conflicting"}
     supported = tuple(claim for claim in checked if claim.assessment == "supported" and claim.subquestion_id not in conflicts)
     missing = _missing(state["plan"], supported)

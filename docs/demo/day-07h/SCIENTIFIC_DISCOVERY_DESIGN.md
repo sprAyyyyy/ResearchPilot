@@ -48,28 +48,35 @@ CLI, API, Streamlit and MCP server retain their frozen defaults. The flag
 does not introduce a runtime authorization entry point.
 
 - A bounded intent distinguishes original-publication identification, method
-  comparison and literature synthesis. The exact original-publication question
-  is the single required objective and planner elaborations are auxiliary.
-  Comparison and synthesis retain substantive planner objectives, with explicit
-  citation-count or later-reuse tasks classified as auxiliary. Only required
-  objectives drive graph coverage and final completion. The intent rules
-  are conservative English-language heuristics. Report and planner wire
-  schemas are unchanged.
+  comparison and literature synthesis. The verbatim question is always a
+  required objective; even an omitted planner clause remains part of completion.
+  A narrowly recognized single-part origin question uses only that objective.
+  Compound and ambiguous requests keep planner objectives as well as the full
+  question. The policy demotes a standalone citation-count expansion only for
+  an unqualified two-operand comparison. The existing final semantic assessor
+  must return a single supported assessment covering every material part of
+  the verbatim request, including any clause absent from planner objectives.
+  The report and structured-assessment wire shapes remain unchanged.
 - The credential-free `OpenAlexProvider.offline_discovery` constructor accepts
-  an explicit mock transport and one search strategy. Broad uses the existing
+  an explicit mock transport and one fixed search strategy per provider instance.
+  Neither the offline graph nor the production investigator switches strategies
+  within an investigation. Broad uses the existing
   `search` parameter. Title and title-plus-abstract use the documented Works
   filters `title.search` and `title_and_abstract.search`. Field values reject
   filter delimiters, and cache identities distinguish strategies. Year bounds
   remain explicit validated search/scope constraints. Canonical discovered work
   IDs use the existing singleton tool; no identifier expansion or DOI fan-out
   was added. All strategies use the same `/works` route and three-page per
-  dispatch cap. These are mocked request-shape tests. Alternate search tariffs,
-  provider availability and equivalence to the existing free quota policy
-  require independent review before any live enablement. The existing baseline
+  dispatch cap. These are mocked request-shape tests. Independent review of
+  public documentation found the same published search rate of USD 0.001 per
+  request for ordinary search and field-specific filters. Live compatibility,
+  account billing and applicable free quota remain execution prerequisites.
+  The existing baseline
   policy assumes USD 0.001 per search page, a verified USD 1 daily free quota,
   zero prepaid balance and free singleton lookups. It keeps the child preflight,
   runtime quota checks and 49-attempt HTTP cap. See the
-  [OpenAlex Works filters](https://docs.openalex.org/api-entities/works/filter-works).
+  [OpenAlex searching](https://help.openalex.org/api/searching/) and
+  [OpenAlex filtering](https://help.openalex.org/api/filtering/).
 - Origin ranking combines topic overlap, an explicit contribution cue in the
   abstract, an application cue, bibliography and chronology as a late
   tie-breaker. Citation counts are ignored. Comparison and synthesis rank by
@@ -97,13 +104,14 @@ does not introduce a runtime authorization entry point.
   The ordered synthesis snapshot and final revalidation remain unchanged.
 
 The graph uses existing dense MiniLM/Chroma retrieval and output validation.
-The revised origin check rejects proposed supported claims without at least
-one direct, topical contribution cue in a cited excerpt from a source without
-a generated or secondary-review signal. Formula, priority and attribution
-claims require direct evidence for their specific content. Abstract access
-can force abstention. The cue detector will miss some valid contribution
-wording and can be misled by self-description. No full-text ingestion,
-new provider, additional request fan-out or BM25 was added.
+The revised semantic verifier assesses claim-specific originality, attribution
+and priority against the frozen cited excerpts. It treats mentions, later
+applications or modifications, unsubstantiated self-description and
+bibliographic metadata as insufficient on their own. Contribution cues remain
+ranking and trace signals. First-person, third-person and passive voice can
+all express valid evidence. Unsupported or ambiguous claims remain unanswered.
+No additional model call, full-text ingestion, provider, request fan-out or BM25
+was added.
 
 ## Constructed comparison, version 1
 
@@ -126,7 +134,7 @@ under `DAY07H_COMPARISON_*_V1`.
 | Model attempts | 11 → 11 | 11 → 11 | 11 → 11 |
 | Accurate / emitted supported claims | 0/0 → 1/1 | 0/0 → 1/1 | 0/0 → 0/0 |
 | Abstained | yes → no | yes → no | yes → yes |
-| Sum of local retrieval latency, one sample | 11.21 → 5.49 ms | 11.94 → 10.87 ms | 9.14 → 2.88 ms |
+| Sum of local retrieval latency, one sample | 12.33 → 5.55 ms | 10.24 → 10.91 ms | 9.83 → 3.10 ms |
 
 A denominator of zero means no supported claim was emitted. The datasets
 are synthetic and small; the measurements do not generalize to external
@@ -135,6 +143,18 @@ FakeEmbedding and actual local Chroma. A separate mocked-HTTP graph smoke
 can use the pinned pretrained MiniLM CPU cache when
 `RESEARCHPILOT_TEST_MINILM_CACHE` is set. Frozen evaluation data and labels
 remain in place.
+
+## PR #15 independent review remediation
+
+The three scripted comparisons retained the same counts and conclusions after
+remediation. Graph regressions cover plain and explicit citation-count
+comparisons, compound origin questions with formula or citation-history
+requirements, ambiguity, an omitted venue clause and incomplete evidence.
+Additional cases use the real structured-assessment adapter with scripted
+responses for first-person, third-person and passive contribution language,
+later modifications, early mentions, misleading self-description and
+uncertain priority. The reviewers' simulated negative verdicts exercise
+abstention through the graph; they do not measure autonomous semantic accuracy.
 
 ## Execution and acceptance boundary
 

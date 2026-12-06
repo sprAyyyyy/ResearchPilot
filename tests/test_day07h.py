@@ -87,7 +87,7 @@ async def graph_case(tmp_path, windows, *, revised, question=ORIGIN, max_papers=
     from researchpilot.embeddings import FakeEmbedding, MiniLMEmbedding
     from researchpilot.mcp_integration.contracts import registry_for
     from researchpilot.research_graph import Dependencies, run_research
-    from researchpilot.research_report import Claim
+    from researchpilot.model_research import ModelAssessor
     from researchpilot.retrieval import ChromaEvidenceStore
     from researchpilot.schemas import ModelReply, ResearchRequest, ToolCall
 
@@ -122,16 +122,28 @@ async def graph_case(tmp_path, windows, *, revised, question=ORIGIN, max_papers=
             return missing, ()
 
         async def synthesize(self, request, plan, evidence, sources, missing, conflicts):
+            assert request.question == question
             self.snapshot = evidence
             return "Scripted draft for the controlled comparison."
 
-        async def verify(self, request, plan, answer, evidence, sources, missing, conflicts):
-            assert evidence == self.snapshot
-            return tuple(
-                Claim(obj.id, label, (item.evidence_id,), "supported")
-                for obj, (paper_id, label) in zip(plan, references)
-                if (item := next((e for e in evidence if e.paper_id == paper_id), None))
-            )
+    class ScriptedAssessment:
+        async def structured(self, instructions, context, name, schema):
+            assert name == "research_assessment" and context["question"] == question
+            assert tuple(e["evidence_id"] for e in context["evidence"]) == tuple(e.evidence_id for e in roles.snapshot)
+            if revised:
+                assert context["required_question_id"] == context["objectives"][-1]["id"]
+                assert context["objectives"][-1]["objective"] == question
+                assert "every material requirement" in instructions and "regardless of voice" in instructions
+                assert all("source_kind_signal" in source for source in context["sources_metadata"])
+            else:
+                assert "required_question_id" not in context and "regardless of voice" not in instructions
+            claims = []
+            for objective, (paper_id, label, *verdict) in zip(context["objectives"], references):
+                item = next((e for e in context["evidence"] if e["paper_id"] == paper_id), None)
+                if item is not None:
+                    claims.append(dict(subquestion_id=objective["id"], text=label,
+                                       evidence_ids=[item["evidence_id"]], assessment=verdict[0] if verdict else "supported"))
+            return json.dumps({"claims": claims})
 
     class MeasuredStore(ChromaEvidenceStore):
         def retrieve_evidence(self, *args, **kwargs):
@@ -147,7 +159,7 @@ async def graph_case(tmp_path, windows, *, revised, question=ORIGIN, max_papers=
             registry = registry_for(provider, "academic", evidence=store)
             roles = Roles()
             settings = load_settings({"MAX_MODEL_CALLS": "12", "MAX_TOOL_CALLS": "12", "MAX_RESEARCH_RETRIES": "2"})
-            deps = Dependencies(Model(), Planner(), roles, registry, store, evidence_roles=roles,
+            deps = Dependencies(Model(), Planner(), ModelAssessor(ScriptedAssessment()), registry, store, evidence_roles=roles,
                                 scientific_discovery=revised, discovery_search_strategy=provider.search_strategy)
             run = await run_research(ResearchRequest(question, max_papers=max_papers), deps, settings)
     assert len(http_requests) == len(run.report.search_history) <= 7
@@ -230,10 +242,10 @@ def test_focused_core_query_recovers_missed_excerpt(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("row", [EARLIEST, GENERATED, LATER[0], work(99, "Prism indexing", None, 1985)])
-def test_misleading_or_unavailable_evidence_cannot_pass_origin_gate(tmp_path, row):
+def test_semantic_verifier_abstains_on_misleading_or_unavailable_evidence(tmp_path, row):
     key = "openalex:" + row["id"].rsplit("/", 1)[-1]
     run, _, _ = asyncio.run(graph_case(tmp_path, ((row,),), revised=True,
-                                      references=((key, "Unsupported priority assertion"),)))
+                                      references=((key, "Unsupported priority assertion", "insufficient"),)))
     assert run.report.status == "partial" and not run.report.findings
     assert run.report.missing_subquestions == ("q1",)
 
@@ -283,9 +295,78 @@ def test_comparison_keeps_both_method_objectives_in_scope(tmp_path):
     beam = work(72, "Acoustic beam routing", "Acoustic beam routing uses an emitter.", 1986)
     run, _, _ = asyncio.run(graph_case(
         tmp_path, ((prism, beam, *LATER[:2]),), revised=True, question=question, plan=plan,
-        references=(("openalex:W71", "Prism uses a lens."), ("openalex:W72", "Beam uses an emitter.")),
+        references=(("openalex:W71", "Prism uses a lens."), ("openalex:W72", "Beam uses an emitter."),
+                    ("openalex:W72", "Prism uses a lens while beam uses an emitter.")),
     ))
     assert run.report.status == "complete"
-    assert tuple(o.objective for o in run.report.plan) == plan[:2]
+    assert tuple(o.objective for o in run.report.plan) == (*plan[:2], question)
+    assert run.trace[0].phase_detail["auxiliary"] == ("Count the citations",)
     assert {e.paper_id for e in run.report.evidence} >= {"openalex:W71", "openalex:W72"}
     assert run.trace[0].phase_detail["intent"] == "method_comparison"
+
+
+@pytest.mark.parametrize(("question", "plan", "secondary_kept"), [
+    ("Compare prism indexing and beam indexing, including citation counts.",
+     ("Compare prism indexing and beam indexing", "Count the citations"), True),
+    ("Which original paper introduced prism indexing, and what is the method formula?",
+     ("Find the original prism indexing paper", "State the formula"), True),
+    ("Which original paper introduced prism indexing and what is its citation history?",
+     ("Find the original prism indexing paper", "Trace citation history"), True),
+    ("Compare prism indexing and beam indexing by scholarly impact.",
+     ("Compare prism indexing and beam indexing", "Count the citations"), True),
+    ("Compare prism indexing and beam indexing, and provide the publication venue for each.",
+     ("Describe prism indexing", "Describe beam indexing"), False),
+])
+def test_full_user_requirements_survive_classification_and_planner_omission(tmp_path, question, plan, secondary_kept):
+    run, _, _ = asyncio.run(graph_case(
+        tmp_path, ((PRIMARY,),), revised=True, question=question, plan=plan,
+        references=(("openalex:W99", "This covers only the first planner objective."),
+                    ("openalex:W99", "Full secondary evidence is unavailable.", "insufficient")),
+    ))
+    assert tuple(o.objective for o in run.report.plan) == (*plan, question)
+    assert run.trace[0].phase_detail["auxiliary"] == ()
+    assert run.report.status == "partial" and run.report.missing_subquestions == ("q2", "q3")
+    assert len(run.report.findings) == 1
+    if not secondary_kept:
+        assert "publication venue for each" in run.report.plan[-1].objective
+
+
+@pytest.mark.parametrize(("abstract", "supported"), [
+    ("We introduce prism indexing in this paper.", True),
+    ("The authors first presented prism indexing in this paper.", True),
+    ("Prism indexing was first described in this paper.", True),
+    ("We introduce adaptive prism indexing, a modification of the existing prism indexing method.", False),
+    ("This report mentions prism indexing when describing another topic.", False),
+    ("Automatically generated note. We introduce prism indexing; source and priority are unverified.", False),
+    ("Prism indexing appears in these notes. Its attribution is unclear.", False),
+])
+def test_origin_assessment_uses_claim_semantics_across_contribution_wording(tmp_path, abstract, supported):
+    row = work(99, "Prism indexing", abstract, 1985)
+    run, _, _ = asyncio.run(graph_case(
+        tmp_path, ((row,),), revised=True,
+        references=(("openalex:W99", "This work first introduced the fictional prism indexing method.",
+                     "supported" if supported else "insufficient"),),
+    ))
+    assert len(run.report.findings) == int(supported)
+    decision = next(e for e in run.trace if e.node == "final_verification")
+    if supported:
+        assert run.report.status == "complete" and decision.status == "supported"
+        ranking = next(e.phase_detail["candidates"][0]["signals"] for e in run.trace if e.node == "candidate_selection")
+        assert ranking["contribution"] == abstract.startswith("We introduce")
+    else:
+        assert run.report.status == "partial" and decision.status == "abstained_on_gaps"
+
+
+def test_explicit_secondary_requirement_can_complete_with_full_support(tmp_path):
+    question = "Compare prism indexing and beam indexing, including citation counts."
+    plan = ("Compare prism indexing and beam indexing", "Count the citations")
+    row = work(99, "Prism and beam indexing",
+               "Prism uses a lens; beam uses an emitter. Prism has five citations and beam has seven.", 1985)
+    run, _, _ = asyncio.run(graph_case(
+        tmp_path, ((row,),), revised=True, question=question, plan=plan,
+        references=(("openalex:W99", "Prism uses a lens and beam uses an emitter."),
+                    ("openalex:W99", "Prism has five citations and beam has seven."),
+                    ("openalex:W99", "Prism uses a lens and has five citations; beam uses an emitter and has seven.")),
+    ))
+    assert tuple(o.objective for o in run.report.plan) == (*plan, question)
+    assert run.report.status == "complete" and not run.report.missing_subquestions
