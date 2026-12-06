@@ -84,7 +84,11 @@ def require_public_peer(resolved: Sequence[str], connected: str) -> None:
     """Require public DNS answers and a peer from the same vetted address set."""
     addresses = {ipaddress.ip_address(value) for value in resolved}
     peer = ipaddress.ip_address(connected)
-    if peer not in addresses or any(not ip.is_global or ip.is_multicast or ip.is_reserved for ip in addresses):
+    if peer not in addresses or any(
+        not ip.is_global or ip.is_multicast or ip.is_reserved
+        or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)
+        for ip in addresses
+    ):
         raise ValueError("Unapproved full-text network peer")
 
 
@@ -206,16 +210,17 @@ def parse_local_pdf(directory: Path, filename: str, limits: PDFLimits = PDFLimit
     if version_match is None:
         raise PDFError("unknown_parser_version")
     info = _command(_PDFINFO, ["-"], data, deadline, 32_768)
-    encryption = re.search(r"^Encrypted:\s+(yes|no)\b", info, re.MULTILINE)
-    if encryption is None or encryption[1] != "no":
+    encryption = re.findall(r"^Encrypted:[ \t]+(yes|no)\b", info, re.MULTILINE)
+    if encryption != ["no"]:
         raise PDFError("encrypted_or_unknown_pdf")
-    count = re.search(r"^Pages:[ \t]+([0-9]{1,9})[ \t]*$", info, re.MULTILINE)
-    if count is None or not 1 <= int(count[1]) <= limits.pages:
+    counts = re.findall(r"^Pages:[ \t]+([0-9]{1,9})[ \t]*$", info, re.MULTILINE)
+    if len(counts) != 1 or not 1 <= int(counts[0]) <= limits.pages:
         raise PDFError("pdf_page_limit")
-    text = _command(_PDFTOTEXT, ["-enc", "UTF-8", "-eol", "unix", "-", "-"], data, deadline,
-                    limits.characters * 4 + MAX_PAGES + 1)
+    count = int(counts[0])
+    text = _command(_PDFTOTEXT, ["-f", "1", "-l", str(count), "-enc", "UTF-8", "-eol", "unix", "-", "-"],
+                    data, deadline, limits.characters * 4 + MAX_PAGES + 1)
     values = text.split("\f")
-    if len(values) != int(count[1]) + 1 or values[-1]:
+    if len(values) != count + 1 or values[-1]:
         raise PDFError("invalid_page_mapping")
     pages = tuple(PDFPage(number, value) for number, value in enumerate(values[:-1], 1))
     if sum(len(page.text) for page in pages) > limits.characters:

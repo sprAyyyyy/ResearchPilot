@@ -151,6 +151,7 @@ def test_access_and_future_peer_checks_are_independent_of_open_access_metadata()
         (("93.184.216.34",), "93.184.216.35"),
         (("169.254.169.254",), "169.254.169.254"),
         (("::ffff:127.0.0.1",), "::ffff:127.0.0.1"),
+        (("fec0::1",), "fec0::1"),
     ):
         with pytest.raises(ValueError):
             require_public_peer(resolved, peer)
