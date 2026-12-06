@@ -108,12 +108,12 @@ logical tool attempt each. No pretrained cache recovery was attempted.
 
 | Case | Mode | Indexed source documents | Physical pages extracted | Chunks and accepted excerpts | Valid page-aware excerpts | Exact spans validated | Required-evidence recall | Scripted accurate / supported | Correct abstention | Local ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: |
-| Method | Abstract | 1 | 0 | 1 | 0 | 1/1 | 0/1 | — / 0 | Yes | 35.34 |
-| Method | With PDF | 3 | 2 | 3 | 2 | 3/3 | 1/1 | 1/1 | — | 95.65 |
-| Priority | Abstract | 1 | 0 | 1 | 0 | 1/1 | — | — / 0 | Yes | 39.04 |
-| Priority | With PDF | 3 | 2 | 3 | 2 | 3/3 | — | — / 0 | Yes | 109.05 |
-| Irrelevant | Abstract | 1 | 0 | 1 | 0 | 1/1 | — | — / 0 | Yes | 43.13 |
-| Irrelevant | With PDF | 3 | 2 | 3 | 2 | 3/3 | — | — / 0 | Yes | 108.13 |
+| Method | Abstract | 1 | 0 | 1 | 0 | 1/1 | 0/1 | — / 0 | Yes | 135.58 |
+| Method | With PDF | 3 | 2 | 3 | 2 | 3/3 | 1/1 | 1/1 | — | 355.19 |
+| Priority | Abstract | 1 | 0 | 1 | 0 | 1/1 | — | — / 0 | Yes | 117.81 |
+| Priority | With PDF | 3 | 2 | 3 | 2 | 3/3 | — | — / 0 | Yes | 294.24 |
+| Irrelevant | Abstract | 1 | 0 | 1 | 0 | 1/1 | — | — / 0 | Yes | 32.71 |
+| Irrelevant | With PDF | 3 | 2 | 3 | 2 | 3/3 | — | — / 0 | Yes | 229.17 |
 
 One PDF counts as two page-source documents in these examples. All page-aware
 citations passed exact validation (6/6 across PDF configurations). Every
@@ -126,6 +126,30 @@ The latency values are from one local run and include setup, indexing,
 retrieval and scripted assessment. These are integrity and scripted
 coverage results, with no claim of independent scientific correctness.
 
+In the two-page method fixture without instruction-like text, the accepted
+methods excerpt occupies physical page 2, Unicode offsets `[0, 76)`,
+including its two trailing LF characters. The original PDF SHA-256 is
+`5d5803f1d670cd7ce86087a153a6c47e9cd0c2013cf556c234412cbc424ffd7c`
+and the page text SHA-256 is
+`eb5fb1633f7533b70d97092a7d5f8c25675ba13b39792c945b328e0d9550acfb`.
+
+## Verification
+
+Offline locked sync and Ruff exited zero for both profiles. The local
+lightweight suite passed 219 tests with 98 skips. The full CPU profile passed
+467 tests with zero skips and retained all 445 baseline test identities. The
+repository XML gate passed. The focused parser, document and evidence tests
+passed 22 with zero skips while requiring the installed PDF parser. The
+frozen synthetic evaluation exited zero with 20 inventory cases, 5 attempted,
+15 excluded, 0 failures and 0 external provider attempts.
+
 Day 7 scientific acceptance remains incomplete. Release requires independent
 claim-specific evidence review, complete mixed-source graph integration,
 and any separately authorized acquisition feasibility check.
+
+The repository records USD 8.658048 in historical estimated reservations
+against a USD 50.00 ceiling, leaving USD 41.341952. It records A as consumed,
+B and C as unadmitted and unauthorized, and the blind question as unbound.
+The authoritative journal and archive were unavailable in the recent
+diagnostic executor. This offline task neither inspected nor recovered them.
+No production authorization, index or cache was changed.
