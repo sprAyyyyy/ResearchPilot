@@ -45,28 +45,29 @@ for the unanswered objective. Record abstract-only scope separately from
 the reviewer's own full-text access. Review every material claim
 independently of the model verifier.
 
-## Proposed prospective financial grant
+## Prospective financial grant
 
-No new production grant is implemented or activated. Require fresh
-provider pricing verification and explicit owner approval for a dedicated
-USD 20 monthly key limit and a USD 20 cumulative application estimate.
-Use one prospective grant linked to the preserved USD 4.947456 historical
-reservations. Keep the original suspended authorization and consumed
-recovery slot intact. The prospective journal design should hold the
-immutable historical linkage and per-experiment approval, reserve before
-dispatch, and enforce the combined cap atomically. Do not duplicate or
-restore the old journal to create spending capacity.
+The owner approved offline implementation with a USD 50.00 cumulative
+application estimated ceiling. Production provisioning and generation remain
+pending separate explicit approval. The additive journal retains the original
+USD 4.947456 in historical reservations and separately records each admission.
+Require fresh Standard global pricing, processing conditions, available credit,
+applicable account limits and OpenAlex free-quota verification, plus explicit
+owner acceptance of residual billing uncertainty before each run. See the
+[authorization design and future commands](../day-07f/EXPERIMENT_AUTHORIZATION.md).
 
 | Planning term | Value |
 | --- | ---: |
 | Prospective experiments | 3 |
 | Max model attempts per experiment | 12 |
-| Conservative rate per attempt | USD 0.309216 |
-| Max estimated reservation per experiment | USD 3.710592 |
-| Proposed per-experiment ceiling | USD 4.00 |
+| Conservative estimate per attempt | USD 0.309216 |
+| Estimated reservation per experiment | USD 3.710592 |
+| Per-experiment estimated ceiling | USD 4.00 |
 | Historical reservations retained | USD 4.947456 |
-| Proposed cumulative reservation | USD 16.079232 |
-| Remaining estimated allowance | USD 3.920768 |
+| Projected cumulative reservations | USD 16.079232 |
+| Cumulative application estimated ceiling | USD 50.00 |
+| Remaining unallocated allowance | USD 33.920768 |
 
-These are application estimates under assumed pricing and usage bounds.
-They provide no guarantee of provider charges.
+The ceiling and reserves are application estimates. Actual provider charges
+require independent reconciliation. The unallocated allowance provides no
+additional experiment slots.

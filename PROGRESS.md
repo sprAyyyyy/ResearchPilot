@@ -73,3 +73,8 @@ authorized or attempted.
 Day 7E prepares evidence-first academic orchestration and independent
 scientific validation offline. Both earlier live runs had zero supported
 conclusions. The release gate remains closed and Day 8 has not begun.
+
+Day 7F-A adds an offline-tested prospective authorization path for three
+individually approved scientific experiments. The historical reservations and
+audit remain intact. The new USD 50 application estimated ceiling is a planning
+term. Production provisioning and all three experiments remain pending.

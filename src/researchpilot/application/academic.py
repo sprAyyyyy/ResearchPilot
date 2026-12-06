@@ -109,6 +109,9 @@ class LiveApproval:
 class AcademicAccess:
     """Persist one immutable grant in an explicitly provisioned operator journal."""
 
+    _max_runs = 2
+    _max_attempts = 8
+
     def __init__(
         self, approval: LiveApproval, settings: Settings, cache_dir: Path, *,
         journal: Path, second_run_approved: bool = False, expected_run: int | None = None,
@@ -209,7 +212,7 @@ class AcademicAccess:
         if (
             grant.provider != "openai" or grant.model != APPROVED_MODEL or grant.model != self.settings.llm_model
             or self.settings.llm_provider != grant.provider or question not in grant.questions
-            or not 1 <= grant.max_runs <= 2 or not 1 <= grant.attempts_per_run <= 8
+            or not 1 <= grant.max_runs <= self._max_runs or not 1 <= grant.attempts_per_run <= self._max_attempts
             or not 1 <= grant.input_bytes <= 262_144
             or grant.input_token_bound < grant.input_bytes + 2048
             or not 1 <= grant.output_tokens <= 16_384
@@ -343,6 +346,7 @@ class ModelMeter:
     def __init__(
         self, grant: LiveApproval, price: Price, suspend: Callable[[], None] | None = None,
         *, access: AcademicAccess | None = None, run_id: str | None = None, recovery: dict | None = None,
+        experiment: dict | None = None, observe_identity: Callable[[int, object, object], None] | None = None,
     ) -> None:
         self.grant = grant
         self.price = price
@@ -356,6 +360,12 @@ class ModelMeter:
         self.run_id = run_id
         self.audit_failed = False
         self._recovery = recovery
+        self.experiment = experiment
+        self._observe_identity = observe_identity
+
+    def observe_identity(self, model: object, tier: object) -> None:
+        if self._observe_identity is not None:
+            self._audit(self._observe_identity, self.attempts, model, tier)
 
     def before_request(self) -> None:
         if self.audit_failed:
@@ -415,6 +425,7 @@ class ModelMeter:
         return {
             **self.grant.billing_metadata(self.price),
             **({"recovery": self._recovery} if self._recovery is not None else {}),
+            **({"experiment": self.experiment} if self.experiment is not None else {}),
             "provider": "openai",
             "reserved_estimated_usd": str(
                 self.price.cost(self.grant.input_token_bound, self.grant.output_tokens) * self.grant.attempts_per_run

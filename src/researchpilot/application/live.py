@@ -16,9 +16,10 @@ from .academic import (
     APPROVED_MODEL, EXPERIMENTAL_RUN_LIMIT, EXPERIMENTAL_TOTAL_LIMIT, QUESTIONS, STANDARD_RATES,
     AcademicAccess, AcademicUnavailable, BillingAuthorization, LiveApproval, Price,
 )
+from .experiments import ExperimentAccess, ExperimentApproval, bind_blind, provision, status
 from .export import markdown
 from .recovery import ORIGINAL_JOURNAL, Run1RecoveryAccess
-from .service import ResearchService
+from .service import ResearchService, StoredRun
 
 _WEIGHT_SHA256 = "53aa51172d142c89d9012cce15ae4d6cc0ca6895895114379cacb4fab128d9db"
 
@@ -57,7 +58,7 @@ def _billing_authorization(accept_estimate: bool) -> tuple[BillingAuthorization,
     raise AcademicUnavailable("academic_input_bound_unverified")
 
 
-def _verify_experimental_prerequisites(journal: Path, output: Path, cache: Path) -> None:
+def _verify_revision() -> str:
     repo = Path(__file__).resolve().parents[3]
     try:
         revision = subprocess.check_output(
@@ -70,6 +71,12 @@ def _verify_experimental_prerequisites(journal: Path, output: Path, cache: Path)
         raise AcademicUnavailable("academic_revision_unverified") from None
     if revision != os.environ.get("RESEARCHPILOT_APPROVED_REVISION") or dirty:
         raise AcademicUnavailable("academic_revision_unverified")
+    return revision
+
+
+def _verify_experimental_prerequisites(journal: Path, output: Path, cache: Path) -> None:
+    _verify_revision()
+    repo = Path(__file__).resolve().parents[3]
     if (
         not journal.is_absolute() or journal.resolve().is_relative_to(repo)
         or not journal.is_file() or journal.is_symlink() or journal.stat().st_mode & 0o077
@@ -87,18 +94,102 @@ def _verify_experimental_prerequisites(journal: Path, output: Path, cache: Path)
         raise AcademicUnavailable("academic_model_cache_unavailable") from None
 
 
+def _prospective(args, journal: Path) -> None:
+    if (
+        journal != ORIGINAL_JOURNAL or journal.resolve() != ORIGINAL_JOURNAL
+        or not journal.is_file() or journal.is_symlink() or journal.stat().st_mode & 0o077
+        or journal.parent.stat().st_mode & 0o077 or args.second_run_approved
+    ):
+        raise AcademicUnavailable("academic_private_paths_required")
+    if args.experiment_status:
+        print(json.dumps(status(journal), indent=2))
+        return
+    revision = _verify_revision()
+    if args.provision_experiments:
+        provision(journal, revision, approved=os.environ.get("RESEARCHPILOT_PROSPECTIVE_PROVISION_APPROVED") == "true")
+        return
+    if args.bind_blind_question is not None:
+        bind_blind(journal, revision, args.bind_blind_question,
+                   approved=os.environ.get("RESEARCHPILOT_BLIND_BINDING_APPROVED") == "true")
+        return
+
+    env = os.environ
+    slot = args.run_experiment
+    if (
+        env.get("RESEARCHPILOT_LIVE_APPROVED") != "true"
+        or env.get(f"RESEARCHPILOT_EXPERIMENT_{slot}_GENERATION_APPROVED") != "true"
+        or env.get(f"RESEARCHPILOT_EXPERIMENT_{slot}_APPROVED_QUESTION") != args.question
+        or not args.accept_estimated_billing or args.question is None
+        or env.get("RESEARCHPILOT_BILLING_BOUND_STATUS") != "owner_accepted_estimate"
+        or env.get("RESEARCHPILOT_PRICING_BASIS") != "standard_global"
+        or env.get("RESEARCHPILOT_OWNER_CONFIRMED_CREDIT") != "true"
+        or "RESEARCHPILOT_INPUT_BOUND_VERIFIED_ON" in env or "RESEARCHPILOT_OWNER_MONTHLY_KEY_LIMIT_USD" in env
+    ):
+        raise AcademicUnavailable("academic_experiment_generation_approval_required")
+    if args.output is None or not args.output.is_absolute() or args.output.exists() or args.output.is_symlink():
+        raise ValueError
+    request = ResearchRequest(args.question)
+    cache = Path(env["RESEARCHPILOT_MINILM_CACHE"])
+    _verify_experimental_prerequisites(journal, args.output, cache)
+    access = ExperimentAccess(
+        load_settings(), cache, journal=journal,
+        execution=ExperimentApproval(
+            slot, request.question, revision, generation_approved=True, live_approved=True,
+            account_verified_on=date.fromisoformat(env["RESEARCHPILOT_ACCOUNT_VERIFIED_ON"]),
+        ),
+        price=Price(APPROVED_MODEL, *STANDARD_RATES, date.fromisoformat(env["RESEARCHPILOT_PRICE_VERIFIED_ON"])),
+        quota_verified_on=date.fromisoformat(env["RESEARCHPILOT_QUOTA_VERIFIED_ON"]),
+        billing=BillingAuthorization(
+            "owner_accepted_estimate", date.fromisoformat(env["RESEARCHPILOT_OWNER_RISK_ACCEPTED_ON"]),
+            True, pricing_basis="standard_global",
+        ),
+    )
+    args.output.mkdir(mode=0o700, exist_ok=False)
+    try:
+        result = asyncio.run(ResearchService(academic=access).research(request, "academic", operator_run=True))
+        _export_result(args.output, result)
+    except (Exception, KeyboardInterrupt) as exc:
+        try:
+            (args.output / "failure.json").write_text(json.dumps({
+                "experiment": slot, "status": "cancelled" if isinstance(exc, KeyboardInterrupt) else "failed",
+                "reason": str(exc) if isinstance(exc, AcademicUnavailable) else "service_failure",
+            }) + "\n", encoding="utf-8")
+        except OSError:
+            pass  # The journal remains authoritative.
+        if isinstance(exc, AcademicUnavailable):
+            raise
+        raise AcademicUnavailable("academic_experiment_report_unavailable") from None
+    if result.run.report.status != "complete":
+        raise AcademicUnavailable(f"academic_experiment_{result.run.report.status}")
+
+
+def _export_result(output: Path, result: StoredRun) -> None:
+    (output / "run.json").write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
+    (output / "report.json").write_text(result.run.report.to_json(), encoding="utf-8")
+    (output / "report.md").write_bytes(markdown(result))
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--initialize-journal", action="store_true")
     action.add_argument("--run", type=int, choices=(1, 2))
     action.add_argument("--recover-run-1", action="store_true")
+    action.add_argument("--provision-experiments", action="store_true")
+    action.add_argument("--experiment-status", action="store_true")
+    action.add_argument("--bind-blind-question")
+    action.add_argument("--run-experiment", choices=("A", "B", "C"))
+    parser.add_argument("--question")
     parser.add_argument("--second-run-approved", action="store_true")
     parser.add_argument("--accept-estimated-billing", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
         journal = Path(os.environ["RESEARCHPILOT_LIVE_JOURNAL"])
+        if args.provision_experiments or args.experiment_status or args.bind_blind_question is not None or args.run_experiment:
+            _prospective(args, journal)
+            return
+        if args.question is not None:
+            raise ValueError
         if args.initialize_journal:
             AcademicAccess.initialize_journal(journal)
             return
@@ -154,9 +245,7 @@ def main() -> None:
             if isinstance(exc, AcademicUnavailable):
                 raise
             parser.exit(1, "Academic execution did not produce a validated report\n")
-        (args.output / "run.json").write_text(json.dumps(result.to_dict(), indent=2), encoding="utf-8")
-        (args.output / "report.json").write_text(result.run.report.to_json(), encoding="utf-8")
-        (args.output / "report.md").write_bytes(markdown(result))
+        _export_result(args.output, result)
         if result.run.report.status != "complete":
             parser.exit(1, f"Research outcome: {result.run.report.status}\n")
     except AcademicUnavailable as exc:
