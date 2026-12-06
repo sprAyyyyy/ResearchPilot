@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 from contextlib import aclosing
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from time import monotonic
 from typing import Literal, Protocol, TypedDict
 
@@ -17,7 +17,8 @@ from .academic import normalize_doi
 from .agent import RunBudget
 from .config import Settings
 from .discovery_policy import (
-    ResearchIntent, bibliographic_trace, candidate_rank, ranking_signals, research_intent, terms, trace_text,
+    ResearchIntent, SearchPosition, bibliographic_trace, candidate_rank, protected_candidate, ranking_signals,
+    research_intent, terms, trace_text,
 )
 from .documents import ingest_abstract, sha256
 from .local_work import local_work
@@ -141,6 +142,7 @@ class Dependencies:
     phase_policy: PhasePolicy = PhasePolicy()
     scientific_discovery: bool = False
     discovery_search_strategy: SearchStrategy = "broad"
+    preserve_provider_rank: bool = False
 
 
 @dataclass(slots=True)
@@ -152,6 +154,7 @@ class _Context:
     gap_calls: int = 0
     intent: ResearchIntent | None = None
     retrieval_keys: set[tuple[str, str]] = field(default_factory=set)
+    search_positions: dict[str, SearchPosition] = field(default_factory=dict)
 
     @property
     def usage(self) -> Usage:
@@ -361,6 +364,23 @@ def _current_evidence(state: ResearchState, store: ChromaEvidenceStore, records:
     return tuple(eligible.values())
 
 
+def _remember_search_positions(
+    context: _Context, search: SearchArguments, returned: tuple[Paper, ...], admitted: tuple[Paper, ...],
+) -> None:
+    admitted_ids = {paper.paper_id for paper in admitted}
+    query = sha256(" ".join(search.query.casefold().split()))
+    for rank, paper in enumerate(returned[:search.limit], 1):
+        if paper.paper_id not in admitted_ids:
+            continue
+        position = SearchPosition(
+            context.budget.tool_calls, query, context.dependencies.discovery_search_strategy,
+            search.year_from, search.year_to, rank, paper.paper_id,
+        )
+        previous = context.search_positions.get(paper.paper_id)
+        if previous is None or position.order < previous.order:
+            context.search_positions[paper.paper_id] = position
+
+
 async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     context = runtime.context
     deps = context.dependencies
@@ -418,6 +438,9 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
                 defer_selection=deps.evidence_roles is not None, preserve_current=context.intent is not None,
             )
             updates = {"candidates": candidates, "selected": selected, "evidence": evidence, "source_issues": issues}
+            if (deps.preserve_provider_rank and context.intent is not None
+                    and context.intent.kind == "original_publication" and search is not None and not result.error):
+                _remember_search_positions(context, search, result.papers, observed)
             result = replace(result, papers=observed)
         if result.retrieval is not None:
             verified = await local_work(_current_evidence, state, deps.store, result.retrieval.evidence)
@@ -606,7 +629,7 @@ def _tokens(text: str) -> set[str]:
 
 def _select_candidates(
     state: ResearchState, store: ChromaEvidenceStore, budget: RunBudget, intent: ResearchIntent | None = None,
-    can_follow: bool = False,
+    can_follow: bool = False, positions: dict[str, SearchPosition] | None = None,
 ):
     query = _tokens(state["request"].question)
     objectives = tuple(_tokens(item.objective) for item in state["plan"] if item.id in state["missing"])
@@ -648,11 +671,18 @@ def _select_candidates(
     covered = {i for key in eligible for i, value in enumerate(signals.get(key, {}).get("objective_coverage", ()))
                if value >= 0.5}
     ranked.sort(key=lambda entry: (-entry[0], entry[1].paper_id))
+    protected = protected_candidate(
+        [paper for _, paper in ranked], positions, state["request"].question,
+    ) if positions and intent and intent.kind == "original_publication" and len(budget.selected_ids) < target else None
     while ranked:
-        index = min(range(len(ranked)), key=lambda i: candidate_rank(
-            signals[ranked[i][1].paper_id], intent, ranked[i][1], covered,
-        )) if intent else 0
+        index = next(i for i, (_, paper) in enumerate(ranked) if paper.paper_id == protected) if protected else (
+            min(range(len(ranked)), key=lambda i: candidate_rank(
+                signals[ranked[i][1].paper_id], intent, ranked[i][1], covered,
+            )) if intent else 0
+        )
         score, paper = ranked.pop(index)
+        protection = paper.paper_id == protected
+        protected = None
         key = paper.paper_id
         if len(budget.selected_ids) >= target or monotonic() >= budget.expires_at:
             decision = "selection_or_time_limit"
@@ -668,10 +698,17 @@ def _select_candidates(
                     eligible[key] = None
                     if intent:
                         covered.update(i for i, value in enumerate(signals[key]["objective_coverage"]) if value >= 0.5)
-        decisions.append({"paper_id": key, "decision": decision} | ({} if intent else {"score": score}))
+        details = {} if intent else {"score": score}
+        if positions is not None:
+            details["provider_rank_protected"] = protection and decision != "selection_or_time_limit"
+        decisions.append({"paper_id": key, "decision": decision} | details)
     if intent:
         metadata = {p.paper_id: bibliographic_trace(p) for p in state["candidates"]}
         decisions = [metadata[d["paper_id"]] | d | {"signals": signals[d["paper_id"]]} for d in decisions]
+    if positions is not None:
+        for item in decisions:
+            if (position := positions.get(item["paper_id"])) is not None:
+                item["search_position"] = asdict(position)
     return tuple(eligible), decisions
 
 
@@ -681,6 +718,8 @@ async def candidate_selection(state: ResearchState, runtime: Runtime[_Context]):
     selected, decisions = await local_work(
         _select_candidates, state, context.dependencies.store, context.budget, context.intent,
         bool(context.intent) and _can_discover(context),
+        context.search_positions if context.dependencies.preserve_provider_rank
+        and context.intent and context.intent.kind == "original_publication" else None,
     )
     return _record(state, context, "candidate_selection", "ranked", started, selected=selected, phase_detail={
         "candidates": decisions, "eligible_paper_ids": selected, **_phase_remaining(context),
@@ -1061,6 +1100,8 @@ async def run_research(
 ) -> ResearchRun:
     if dependencies.scientific_discovery and dependencies.evidence_roles is None:
         raise ValueError("Scientific discovery requires the evidence-first graph")
+    if dependencies.preserve_provider_rank and not dependencies.scientific_discovery:
+        raise ValueError("Provider rank preservation requires scientific discovery")
     model_registry = getattr(dependencies.model, "tool_registry", dependencies.registry)
     if model_registry is not dependencies.registry or RETRIEVE_NAME not in dependencies.registry:
         raise ValueError("The graph requires the host model's paper and local evidence registry")
