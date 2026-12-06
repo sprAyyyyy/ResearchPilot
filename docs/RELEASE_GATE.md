@@ -389,3 +389,11 @@ The original-publication objective remains unanswered. The constructed
 comparison does not satisfy independent scientific acceptance. Alternate
 OpenAlex filters need applicable price and quota review before any live
 use. This revision requires separate independent execution authorization.
+
+### Future lawful full-text feasibility
+
+Before a live full-text feasibility run, obtain separate owner authorization
+for hosts, actual access and use, request and byte limits, parser isolation,
+and private artifact retention. Keep the evaluator ledger outside discovery.
+The [proposed Day 7K preflight](demo/day-07k/ACQUISITION_PREFLIGHT_PROTOCOL.md)
+has not been executed. Independent scientific acceptance remains pending.

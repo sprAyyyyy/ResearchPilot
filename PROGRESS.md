@@ -88,3 +88,8 @@ Day 7J adds offline opt-in preservation of one eligible provider-ranked
 candidate per original-publication selection window. The frozen Day 7I
 development replay and graph validation are recorded in the
 [rank preservation design](docs/demo/day-07j/RANK_PRESERVATION.md).
+
+Day 7K-A adds the offline local-PDF and page-aware evidence foundation.
+The [implementation and constructed comparison](docs/demo/day-07k/FULL_TEXT_EVIDENCE_DESIGN.md)
+preserve the abstract-only default. The separate acquisition preflight is
+a proposal for future approval.

@@ -387,3 +387,12 @@ existing index capacity and keys host retrieval novelty to the authoritative
 eligible-source manifest. The default operator and service workflows retain
 their frozen path and tool contracts.
 [Discovery design](demo/day-07h/SCIENTIFIC_DISCOVERY_DESIGN.md)
+
+## Offline full-text evidence foundation
+
+The optional manifest v3 store retains an existing abstract and up to two
+operator-authorized PDF revisions per paper. Each text-bearing physical page
+has a source document identity. Chroma results are scoped to active SQLite
+manifest chunks and checked against exact page offsets and content hashes.
+A separate collection identity isolates this store from abstract-only
+production indexes. See the [Day 7K-A design](demo/day-07k/FULL_TEXT_EVIDENCE_DESIGN.md).

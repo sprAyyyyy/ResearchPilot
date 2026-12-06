@@ -36,8 +36,30 @@ jobs:
           uv sync --locked
           uv run --locked --offline ruff check .
           uv run --locked --offline pytest -q
+      - name: Provision and verify local PDF tools
+        if: matrix.profile == 'rag-semantic-mcp-graph-app'
+        run: |
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -r "$ubuntu_sources"
+          apt_sources=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o "Dir::Etc::sourceparts=-")
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y --no-install-recommends poppler-utils util-linux
+          cat /etc/os-release
+          printf 'Runner image: %s %s\n' "$ImageOS" "$ImageVersion"
+          dpkg-query -W poppler-utils util-linux
+          for executable in /usr/bin/pdfinfo /usr/bin/pdftotext /usr/bin/prlimit; do
+            if [ ! -x "$executable" ]; then
+              echo "Required PDF executable unavailable: $executable" >&2
+              exit 1
+            fi
+          done
+          /usr/bin/pdfinfo -v
+          /usr/bin/pdftotext -v
+          /usr/bin/prlimit --version
       - name: Full locked CPU suite
         if: matrix.profile == 'rag-semantic-mcp-graph-app'
+        env:
+          RESEARCHPILOT_REQUIRE_LOCAL_PDF: "1"
         run: |
           uv sync --locked --extra rag --extra semantic --extra mcp --extra graph --extra app
           uv run --locked --offline --extra rag --extra semantic --extra mcp --extra graph --extra app ruff check .
@@ -54,6 +76,11 @@ jobs:
           cases = {case.attrib["name"]: case for case in report.iter("testcase")}
           required = {
               "test_persistence_and_idempotent_ingestion",
+              "test_pdf_extracts_original_pages_and_stable_hashes",
+              "test_pdf_manifest_keeps_abstract_and_revisions_separate",
+              "test_pdf_failed_vector_publication_keeps_prior_manifest",
+              "test_pdf_retraction_is_durable_across_vector_failures[publish]",
+              "test_pdf_retraction_is_durable_across_vector_failures[cleanup]",
               "test_stdio_startup_discovery_and_papers",
               "test_agent_uses_mcp_with_request_bounds",
               "test_host_registry_combines_mcp_papers_with_local_evidence",
