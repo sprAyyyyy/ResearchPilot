@@ -120,6 +120,8 @@ def _evidence_context(
         ],
         "evidence": [
             {key: getattr(item, key) for key in ("evidence_id", "paper_id", "excerpt", "access_level", "section")}
+            | ({"document_id": item.document_id, "chunk_id": item.chunk_id, "physical_page": item.pdf.physical_page,
+                "pdf_sha256": item.pdf.pdf_sha256, "start": item.start, "end": item.end} if item.pdf else {})
             for item in evidence
         ],
         "limitations": "Bibliographic metadata is context. Abstract excerpts do not establish full-paper review.",

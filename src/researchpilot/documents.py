@@ -120,8 +120,7 @@ def ingest_abstract(paper: Paper, corpus: Corpus) -> SourceDocument | None:
     )
 
 
-def full_text_pages(parent: SourceDocument, binding: LocalPDFBinding, pdf: ParsedPDF) -> tuple[SourceDocument, ...]:
-    """Derive exact page identities under an eligible abstract and explicit byte binding."""
+def validate_local_binding(parent: SourceDocument, binding: LocalPDFBinding) -> None:
     if (parent.access_level not in ("abstract", "synthetic") or parent.is_retracted is True
             or (binding.paper_id, binding.corpus) != (parent.paper_id, parent.corpus)
             or not parent.title or " ".join(binding.title.casefold().split()) != " ".join(parent.title.casefold().split())
@@ -131,8 +130,14 @@ def full_text_pages(parent: SourceDocument, binding: LocalPDFBinding, pdf: Parse
             or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", binding.slot)
             or not 1 <= len(binding.location) <= 512 or not 1 <= len(binding.imported_at) <= 64
             or any(ord(ch) < 32 for ch in binding.location + binding.imported_at)
-            or not re.fullmatch(r"[0-9a-f]{64}", pdf.pdf_sha256) or pdf.pdf_sha256 != binding.expected_pdf_sha256
-            or not re.fullmatch(r"[0-9][0-9.]{0,31}", pdf.parser_version)):
+            or not re.fullmatch(r"[0-9a-f]{64}", binding.expected_pdf_sha256)):
+        raise ValueError("Unverified local full-text association")
+
+
+def full_text_pages(parent: SourceDocument, binding: LocalPDFBinding, pdf: ParsedPDF) -> tuple[SourceDocument, ...]:
+    """Derive exact page identities under an eligible abstract and explicit byte binding."""
+    validate_local_binding(parent, binding)
+    if pdf.pdf_sha256 != binding.expected_pdf_sha256 or not re.fullmatch(r"[0-9][0-9.]{0,31}", pdf.parser_version):
         raise ValueError("Unverified local full-text association")
     if (not 1 <= len(pdf.pages) <= MAX_PAGES
             or sum(len(page.text) for page in pdf.pages) > MAX_CHARS

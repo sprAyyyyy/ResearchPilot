@@ -201,10 +201,15 @@ def _command(program: str, args: list[str], data: bytes, deadline: float, limit:
         raise PDFError("invalid_parser_encoding") from None
 
 
-def parse_local_pdf(directory: Path, filename: str, limits: PDFLimits = PDFLimits()) -> ParsedPDF:
+def parse_local_pdf(
+    directory: Path, filename: str, limits: PDFLimits = PDFLimits(), *, expected_sha256: str | None = None,
+) -> ParsedPDF:
     """Parse one trusted-directory input. Reject the whole PDF on page/parse errors."""
     deadline = monotonic() + limits.seconds
     data = _read_pdf(directory, filename, limits.bytes)
+    digest = hashlib.sha256(data).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise PDFError("pdf_identity_mismatch")
     version = _command(_PDFTOTEXT, ["-v"], b"", deadline, 8192)
     version_match = re.search(r"^pdftotext version ([0-9][0-9.]+)$", version, re.MULTILINE)
     if version_match is None:
@@ -225,4 +230,4 @@ def parse_local_pdf(directory: Path, filename: str, limits: PDFLimits = PDFLimit
     pages = tuple(PDFPage(number, value) for number, value in enumerate(values[:-1], 1))
     if sum(len(page.text) for page in pages) > limits.characters:
         raise PDFError("pdf_text_limit")
-    return ParsedPDF(hashlib.sha256(data).hexdigest(), page_text_sha256(pages), version_match[1], pages)
+    return ParsedPDF(digest, page_text_sha256(pages), version_match[1], pages)

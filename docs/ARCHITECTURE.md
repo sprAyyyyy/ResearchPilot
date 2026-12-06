@@ -396,3 +396,12 @@ has a source document identity. Chroma results are scoped to active SQLite
 manifest chunks and checked against exact page offsets and content hashes.
 A separate collection identity isolates this store from abstract-only
 production indexes. See the [Day 7K-A design](demo/day-07k/FULL_TEXT_EVIDENCE_DESIGN.md).
+
+### Offline mixed-evidence graph
+
+The explicit fictional-fixture runner owns a temporary Manifest v3 index.
+After abstract-first gap assessment, the host may import a bounded,
+byte-bound local PDF for a selected source. Both evidence levels share
+the ledger and final snapshot. The graph discards retracted evidence
+and stops if durable quarantine or its cleanup reports an error.
+[Mixed-evidence design](demo/day-07k/MIXED_EVIDENCE_GRAPH.md)

@@ -93,3 +93,8 @@ Day 7K-A adds the offline local-PDF and page-aware evidence foundation.
 The [implementation and constructed comparison](docs/demo/day-07k/FULL_TEXT_EVIDENCE_DESIGN.md)
 preserve the abstract-only default. The separate acquisition preflight is
 a proposal for future approval.
+
+Day 7K-C connects authorized fictional local PDFs to the offline
+evidence-first graph. The controlled comparison covers abstract sufficiency,
+a method detail recovered from a physical PDF page and priority abstention.
+Autonomous acquisition and production activation remain deferred.
