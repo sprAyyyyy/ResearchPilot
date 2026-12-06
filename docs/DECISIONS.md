@@ -258,3 +258,11 @@ and a USD 4 per-slot ceiling. Separate immutable grant terms, a write-once blind
 binding and fresh execution attestations. A single SQLite write transaction
 consumes a slot and reserves its estimate. Reuse the strict model meter and
 Day 7E graph. Unresolved and fatal outcomes require independent review.
+
+### Day 7H discovery development policy
+
+Use a bounded intent, reserve cumulative index slots for later windows and
+deduplicate host retrieval by query and material eligible corpus identity.
+Maintain a conservative evidence gate for origin claims and preserve
+placeholder uncertainty on source types. Compare title and title-plus-abstract
+OpenAlex filters through mock transport before considering paid or live use.

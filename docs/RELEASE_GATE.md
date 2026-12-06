@@ -381,3 +381,11 @@ requires separate production provisioning authorization, a reviewed clean
 revision, verified local MiniLM, fresh pricing/account/free-quota checks and
 explicit generation approval for one exact question and slot. All three
 scientific assessments and provider billing reconciliation remain pending.
+
+### Day 7H scientific gate
+
+Experiment A demonstrated real evidence acquisition and appropriate abstention.
+The original-publication objective remains unanswered. The constructed
+comparison does not satisfy independent scientific acceptance. Alternate
+OpenAlex filters need applicable price and quota review before any live
+use. This revision requires separate independent execution authorization.
