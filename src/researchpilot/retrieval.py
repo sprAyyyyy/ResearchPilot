@@ -11,7 +11,7 @@ from typing import Protocol
 
 from .documents import (
     Access, Chunking, Corpus, DocumentChunk, LocalPDFBinding, PDFLocator, SourceDocument, chunk_document,
-    full_text_pages, ingest_abstract, make_chunk, sha256, stable_id, validate_paper_id,
+    full_text_pages, ingest_abstract, make_chunk, sha256, stable_id, validate_local_binding, validate_paper_id,
 )
 from .embeddings import EmbeddingProvider, checked_vectors
 from .full_text import MAX_CHUNKS, MAX_DOCUMENTS, FullTextAccess, ParsedPDF, PDFPage
@@ -342,16 +342,37 @@ class ChromaEvidenceStore:
             return {}
         return {key: (parent, chunk) for key, chunk in chunks.items()} | self._additional_chunks(db, parent)
 
+    def _full_text_parent(self, db: sqlite3.Connection, binding: LocalPDFBinding) -> SourceDocument:
+        stored = self._load(db, binding.paper_id)
+        if (stored is None or self._blocked(db, binding.paper_id)
+                or not evidence_in_scope(stored[0].year, stored[0].is_retracted, None, None)):
+            raise ValueError("Full text requires an eligible indexed paper")
+        validate_local_binding(stored[0], binding)
+        other = db.execute(
+            "SELECT count(*) FROM full_documents WHERE collection = ? AND paper_id = ? AND slot != ?",
+            (self.collection_name, binding.paper_id, binding.slot),
+        ).fetchone()[0]
+        if other >= MAX_DOCUMENTS:
+            raise ValueError("Paper full-text document limit exceeded")
+        return stored[0]
+
+    def check_full_text_binding(self, binding: LocalPDFBinding) -> None:
+        if not self._full_text:
+            raise ValueError("Local full text requires an offline full-text index")
+        with self._transaction() as db:
+            self._full_text_parent(db, binding)
+
+    @property
+    def full_text_enabled(self) -> bool:
+        return self._full_text
+
     def ingest_full_text(self, binding: LocalPDFBinding, pdf: ParsedPDF) -> tuple[DocumentChunk, ...]:
         """Attach one authorized revision to an existing indexed abstract."""
         if not self._full_text:
             raise ValueError("Local full text requires an offline full-text index")
         with self._transaction() as db:
-            stored = self._load(db, binding.paper_id)
-            if (stored is None or self._blocked(db, binding.paper_id)
-                    or not evidence_in_scope(stored[0].year, stored[0].is_retracted, None, None)):
-                raise ValueError("Full text requires an eligible indexed paper")
-            pages = full_text_pages(stored[0], binding, pdf)
+            parent = self._full_text_parent(db, binding)
+            pages = full_text_pages(parent, binding, pdf)
             chunks: list[DocumentChunk] = []
             for page in pages:
                 chunks.extend(chunk_document(
@@ -361,11 +382,6 @@ class ChromaEvidenceStore:
             if not chunks:
                 raise ValueError("No usable full-text evidence")
             key = (self.collection_name, binding.paper_id, binding.slot)
-            other = db.execute(
-                "SELECT count(*) FROM full_documents WHERE collection = ? AND paper_id = ? AND slot != ?", key,
-            ).fetchone()[0]
-            if other >= MAX_DOCUMENTS:
-                raise ValueError("Paper full-text document limit exceeded")
             records = json.dumps([(c.document_id, c.chunk_id, c.start, c.end) for c in chunks])
             current = db.execute(
                 "SELECT chunks FROM full_documents WHERE collection = ? AND paper_id = ? AND slot = ?", key,

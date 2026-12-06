@@ -23,6 +23,7 @@ from .discovery_policy import (
 from .documents import ingest_abstract, sha256
 from .local_work import local_work
 from .model_research import AssessmentRejected
+from .offline_evidence import MAX_LOCAL_IMPORTS, LocalFixturePDF
 from .openalex import SearchStrategy
 from .providers import ModelProvider, ModelResponseError, ModelTransportError
 from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
@@ -155,6 +156,9 @@ class _Context:
     intent: ResearchIntent | None = None
     retrieval_keys: set[tuple[str, str]] = field(default_factory=set)
     search_positions: dict[str, SearchPosition] = field(default_factory=dict)
+
+    local_fixtures: tuple[LocalFixturePDF, ...] = ()
+    local_attempts: set[tuple[str, str]] = field(default_factory=set)
 
     @property
     def usage(self) -> Usage:
@@ -312,7 +316,10 @@ def _stage_papers(
         same_source = source is not None and previous_source is not None and (
             replace(previous_source, retrieved_at=source.retrieved_at) == source
         )
-        previous_evidence = tuple(item for item in sources.values() if item.paper_id == paper.paper_id) if same_source else ()
+        previous_evidence = tuple(
+            item for item in sources.values()
+            if item.paper_id == paper.paper_id and (same_source or item.pdf is not None)
+        )
         sources = {key: item for key, item in sources.items() if item.paper_id != paper.paper_id}
         if source is None:
             selected.pop(paper.paper_id, None)
@@ -325,7 +332,7 @@ def _stage_papers(
                 if store.ingest(paper):
                     selected[paper.paper_id] = None
                     for item in previous_evidence:
-                        current = replace(item, retrieved_at=source.retrieved_at)
+                        current = item if item.pdf else replace(item, retrieved_at=source.retrieved_at)
                         if store.validate_evidence(current):
                             sources[current.evidence_id] = current
                 else:
@@ -349,6 +356,11 @@ def _current_evidence(state: ResearchState, store: ChromaEvidenceStore, records:
             record.paper_id in quarantined or record.paper_id not in state["selected"]
             or paper is None or not _in_scope(state["request"], record)
         ):
+            continue
+        if record.access_level == "full_text":
+            if (store.full_text_enabled and record.corpus == store.corpus and _in_scope(state["request"], paper)
+                    and store.validate_evidence(record)):
+                eligible.setdefault(record.evidence_id, record)
             continue
         source = ingest_abstract(paper, store.corpus)
         if (
@@ -379,6 +391,25 @@ def _remember_search_positions(
         previous = context.search_positions.get(paper.paper_id)
         if previous is None or position.order < previous.order:
             context.search_positions[paper.paper_id] = position
+
+
+async def _execute_retrieval(deps: Dependencies, call: ToolCall, request: ResearchRequest) -> ToolResult:
+    if not deps.store.full_text_enabled:
+        return await deps.registry.execute(call, request)
+    # The unchanged production registry has an abstract-only result contract.
+    # The fixture graph uses the same parser and budget with Manifest v3 results.
+    try:
+        args = parse_evidence_arguments(call.arguments, request, deps.store.corpus)
+    except EvidenceArgumentError:
+        return ToolResult(call.call_id, error="invalid_arguments")
+    try:
+        result = await local_work(
+            deps.store.retrieve_evidence, args.query, args.paper_ids, args.k,
+            year_from=request.year_from, year_to=request.year_to,
+        )
+    except Exception:
+        return ToolResult(call.call_id, error="tool_failure")
+    return ToolResult(call.call_id, retrieval=result, source="synthetic_fixture")
 
 
 async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
@@ -425,7 +456,10 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
         except (ValueError, TypeError, RecursionError):
             result = ToolResult(call.call_id, error="invalid_arguments")
     if result is None:
-        result = await deps.registry.execute(call, request)
+        result = (
+            await _execute_retrieval(deps, call, request) if name == RETRIEVE_NAME
+            else await deps.registry.execute(call, request)
+        )
     if context.intent and name in (SEARCH_NAME, "search_papers", "get_paper"):
         returned = tuple(paper.paper_id for paper in result.papers[:20])
     updates = {}
@@ -483,9 +517,20 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
         diagnostic = diagnostic or ArgumentDiagnostic(result.error)
     elif index_failed or (name == RETRIEVE_NAME and result.error == "tool_failure"):
         failure_kind = "evidence_backend"
+    quarantine_failed = False
+    if context.local_fixtures:
+        prior = {item.paper_id for item in state["source_issues"] if item.status == "retracted"}
+        for item in updates.get("source_issues", ()):
+            if item.status == "retracted" and item.paper_id not in prior:
+                try:
+                    await local_work(deps.store.quarantine_paper, item.paper_id)
+                except Exception:
+                    quarantine_failed = True
+                    failure_kind = "quarantine_storage_failure"
     result = replace(result, retrieval_eligibility=_eligibility(state, updates))
     termination = result.error if result.error in ACADEMIC_FATAL_CODES else None
-    if (deps.strict_model_output or deps.evidence_roles is not None) and result.error in {"invalid_arguments", "unknown_tool"}:
+    if quarantine_failed or ((deps.strict_model_output or deps.evidence_roles is not None)
+                             and result.error in {"invalid_arguments", "unknown_tool"}):
         termination = "provider_error"
     return _record(
         state, context, "tool_execution", issue.status if issue is not None else result.error or (
@@ -820,7 +865,7 @@ async def evidence_acquisition(state: ResearchState, runtime: Runtime[_Context])
             context.retrieval_keys.add((query_id, revision))
         # Internal invocation uses registry validation without adding an assistant call or tool message.
         call = ToolCall("host-evidence", RETRIEVE_NAME, json.dumps({"query": query, "paper_ids": eligible, "k": 4}))
-        result = await deps.registry.execute(call, state["request"])
+        result = await _execute_retrieval(deps, call, state["request"])
         proposals = result.retrieval.evidence if result.retrieval is not None and result.error is None else ()
         error = result.error
         try:
@@ -885,16 +930,40 @@ async def evidence_gap(state: ResearchState, runtime: Runtime[_Context]):
     conflicts = state["coverage_conflicts"]
     can_follow = _can_discover(context) and budget.search_rounds < min(MAX_RESEARCH_ROUNDS, budget.settings.max_research_retries)
     phase = _phase_remaining(context)
-    if evidence and can_follow and phase["gap_remaining"] and phase["model_remaining"] > 3 and budget.take_model():
+    eligible = _eligibility(state, {}).eligible_paper_ids
+    fixture = next((
+        item for item in context.local_fixtures
+        if item.binding.paper_id in eligible and (item.binding.paper_id, item.binding.slot) not in context.local_attempts
+    ), None) if len(context.local_attempts) < MAX_LOCAL_IMPORTS and budget.tool_calls < budget.settings.max_tool_calls else None
+    assessed = False
+    if evidence and (can_follow or fixture) and phase["gap_remaining"] and phase["model_remaining"] > 3 and budget.take_model():
         context.gap_calls += 1
         try:
             missing, conflicts = await deps.evidence_roles.gaps(state["request"], state["plan"], evidence, state["candidates"], missing)
+            assessed = True
         except Exception as exc:
             return _stop(state, context, "evidence_gap", "provider_error", started, failure_kind=_model_failure_kind(exc))
     elif evidence:
         can_follow = False
     detail = {**selection, "evidence_count": len(evidence), "missing_or_unconfirmed": missing,
               "possible_conflicts": conflicts, **_phase_remaining(context)}
+    if fixture and missing and (assessed or not evidence) and monotonic() < budget.expires_at:
+        binding = fixture.binding
+        context.local_attempts.add((binding.paper_id, binding.slot))
+        try:
+            pages, chunks = await local_work(fixture.import_into, deps.store)
+        except (OSError, ValueError):
+            detail["local_import"] = {"paper_id": binding.paper_id, "outcome": "rejected", "attempts": len(context.local_attempts)}
+        except Exception:
+            detail["local_import"] = {"paper_id": binding.paper_id, "outcome": "storage_failure",
+                                      "attempts": len(context.local_attempts)}
+            return _record(state, context, "evidence_gap", "provider_error", started, termination="provider_error",
+                           failure_kind="local_import_storage_failure", phase_detail=detail)
+        else:
+            detail["local_import"] = {"paper_id": binding.paper_id, "outcome": "imported", "attempts": len(context.local_attempts),
+                                      "pages": pages, "chunks": chunks}
+            return _record(state, context, "evidence_gap", "retrieve_imported", started, phase_detail=detail,
+                           missing=missing, coverage_conflicts=conflicts)
     if can_follow and missing and _can_discover(context):
         budget.search_rounds += 1
         context.window_calls = 0
@@ -985,16 +1054,19 @@ def _compose(
     missing = _missing(state["plan"], claims)
     if reason == "sufficient" and missing:
         reason = "invalid_assessment"
-    cited = {item.paper_id for item in ledger}
+    cited = {(item.paper_id, item.access_level) for item in ledger}
     references = tuple(
-        Reference(paper.paper_id, paper.title, paper.year, paper.doi, paper.source_url, paper.access_level)
-        for paper in state["candidates"] if paper.paper_id in cited
+        Reference(paper.paper_id, paper.title, paper.year, paper.doi, paper.source_url, level)
+        for paper in state["candidates"] for level in (paper.access_level, "full_text")
+        if (paper.paper_id, level) in cited
     )
     status = "complete" if reason == "sufficient" else "partial" if ledger or reason in (
         "search_limit", "model_limit", "tool_limit",
     ) else "failed"
     limitations = ["Evidence is restricted to abstracts or labeled synthetic fixtures.",
                    "Source integrity does not establish semantic claim support."]
+    if any(item.pdf is not None for item in ledger):
+        limitations[0] = "Local full-text evidence consists of validated PDF excerpts. The entire paper was not assessed."
     if missing:
         limitations.append("Some objectives have insufficient or conflicting evidence.")
     if state["source_issues"]:
@@ -1074,7 +1146,8 @@ def build_evidence_first_graph():
     ))
     graph.add_conditional_edges("evidence_gap", lambda state: (
         "report_composer" if state["termination"] else
-        "discovery" if state["trace"][-1].status == "follow_up" else "synthesis"
+        "discovery" if state["trace"][-1].status == "follow_up" else
+        "evidence_acquisition" if state["trace"][-1].status == "retrieve_imported" else "synthesis"
     ))
     graph.add_conditional_edges("synthesis", lambda state: "report_composer" if state["termination"] else "final_verification")
     graph.add_edge("final_verification", "report_composer")
@@ -1097,7 +1170,12 @@ def build_graph():
 
 async def run_research(
     request: ResearchRequest, dependencies: Dependencies, settings: Settings, *, recursion_limit: int | None = None,
+    _local_fixtures: tuple[LocalFixturePDF, ...] = (),
 ) -> ResearchRun:
+    if getattr(dependencies.store, "full_text_enabled", False) != bool(_local_fixtures) or (
+        _local_fixtures and (dependencies.store.corpus != "synthetic" or not dependencies.scientific_discovery)
+    ):
+        raise ValueError("Mixed evidence requires the authorized offline fixture entry point")
     if dependencies.scientific_discovery and dependencies.evidence_roles is None:
         raise ValueError("Scientific discovery requires the evidence-first graph")
     if dependencies.preserve_provider_rank and not dependencies.scientific_discovery:
@@ -1107,7 +1185,7 @@ async def run_research(
         raise ValueError("The graph requires the host model's paper and local evidence registry")
     started = monotonic()
     budget = RunBudget.start(settings)
-    context = _Context(dependencies, budget)
+    context = _Context(dependencies, budget, local_fixtures=_local_fixtures)
     state: ResearchState = {
         "request": request, "plan": (), "messages": (), "proposals": (), "pending": (),
         "observations": (), "search_history": (), "candidates": (), "selected": (), "evidence": (), "source_issues": (),
@@ -1118,6 +1196,7 @@ async def run_research(
     graph = build_evidence_first_graph() if evidence_first else build_graph()
     limit = recursion_limit if recursion_limit is not None else (
         settings.max_model_calls + settings.max_tool_calls + MAX_RESEARCH_ROUNDS + (16 if evidence_first else 5)
+        + (2 * MAX_LOCAL_IMPORTS if _local_fixtures else 0)
     )
     deadline = asyncio.timeout_at(budget.expires_at)
     try:

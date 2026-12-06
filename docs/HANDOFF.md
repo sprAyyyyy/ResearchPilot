@@ -1101,3 +1101,12 @@ requires a fresh directory. Review the
 [design and offline comparison](demo/day-07k/FULL_TEXT_EVIDENCE_DESIGN.md)
 and the [proposed preflight](demo/day-07k/ACQUISITION_PREFLIGHT_PROTOCOL.md).
 The graph and application remain abstract-only.
+
+### Day 7K-C offline mixed evidence
+
+Run the locked full profile with
+`RESEARCHPILOT_REQUIRE_LOCAL_PDF=1 pytest -q -s tests/test_day07k.py`.
+The fixture runner uses actual local Poppler, in-memory scripted adapters,
+FakeEmbedding and an owned temporary Chroma index. Review the
+[mixed-evidence design and comparison](demo/day-07k/MIXED_EVIDENCE_GRAPH.md).
+No production entry point activates this feature.

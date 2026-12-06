@@ -421,3 +421,236 @@ def test_pdf_retraction_reports_authoritative_write_failure(tmp_path, pdf_parser
         assert {hit.evidence_id for hit in store.retrieve_evidence("lantern", [source.paper_id], 10).evidence} == {
             hit.evidence_id for hit in hits
         }
+
+
+def fixture_for(tmp_path, *, source=None, pages=(ABSTRACT, METHODS), name="paper.pdf", slot="main"):
+    from researchpilot.offline_evidence import LocalFixturePDF
+
+    raw = pdf_bytes(pages)
+    (tmp_path / name).write_bytes(raw)
+    source = source or paper()
+    return LocalFixturePDF(
+        tmp_path, name,
+        LocalPDFBinding(source.paper_id, "synthetic", source.title, source.doi, slot, name,
+                        "2026-12-05T22:00:00-08:00", hashlib.sha256(raw).hexdigest(),
+                        FullTextAccess("authorized_local", usage="permitted")),
+    )
+
+
+def mixed_graph(tmp_path, config, *, mode="method", faults=(), fixtures=None, max_tools=12):
+    pytest.importorskip("langgraph")
+    pytest.importorskip("mcp")
+    from researchpilot.mcp_integration.contracts import registry_for
+    from researchpilot.model_research import EvidenceFirstModel, ModelAssessor, ModelPlanner
+    from researchpilot.offline_evidence import run_mixed_fixture_research
+    from researchpilot.research_graph import Dependencies, run_research
+    from researchpilot.schemas import ModelReply, ResearchRequest, ToolCall
+
+    fixtures = (fixture_for(tmp_path),) if fixtures is None else fixtures
+    question = (
+        "Which original paper introduced lantern sorting?" if mode == "priority"
+        else "How does lantern sorting handle archived records?"
+    )
+    baseline_source = paper()
+    observed = {"gap": [], "syntheses": [], "verifications": [], "discovery": []}
+    settings = load_settings({"MAX_MODEL_CALLS": "12", "MAX_TOOL_CALLS": str(max_tools), "MAX_RESEARCH_RETRIES": "2"})
+
+    class Papers:
+        async def search_papers(self, query, year_from, year_to, limit):
+            observed["discovery"].append("search")
+            return (baseline_source,)
+
+        async def get_paper(self, paper_id):
+            observed["discovery"].append("retraction")
+            return replace(baseline_source, is_retracted=True)
+
+    def configure(store):
+        if "storage" in faults:
+            with store._transaction() as db:
+                db.execute("""
+                    CREATE TRIGGER reject_quarantine BEFORE INSERT ON quarantined
+                    BEGIN SELECT RAISE(ABORT, 'fixture quarantine failure'); END
+                """)
+        if any(flag in faults for flag in ("storage", "cleanup", "retract")):
+            quarantine = store.quarantine_paper
+
+            def observe_quarantine(paper_id):
+                hits = store.retrieve_evidence("lantern", [paper_id], 10).evidence
+                assert {bool(e.pdf) for e in hits} == {False, True}
+                try:
+                    quarantine(paper_id)
+                finally:
+                    observed["manifest_evidence_after_retraction"] = (
+                        len(store.retrieve_evidence("lantern", [paper_id], 10).evidence),
+                        sum(store.validate_evidence(hit) for hit in hits),
+                    )
+
+            store.quarantine_paper = observe_quarantine
+        registry = registry_for(Papers(), "synthetic", evidence=store)
+
+        class Script:
+            tool_registry = registry
+            calls = 0
+
+            async def complete(self, messages):
+                self.calls += 1
+                if self.calls == 3 and any(name in faults for name in ("retract", "storage", "cleanup")):
+                    if "cleanup" in faults:
+                        def fail(*args, **kwargs):
+                            raise RuntimeError("fixture vector cleanup failure")
+                        store._collection.delete = fail
+                    return ModelReply(calls=(ToolCall(str(self.calls), "get_paper",
+                                                      json.dumps({"paper_id": baseline_source.paper_id})),))
+                return ModelReply(calls=(ToolCall(str(self.calls), "search_papers",
+                                                  json.dumps({"query": "lantern sorting", "limit": 1})),))
+
+            async def structured(self, instructions, context, name, schema):
+                if name == "research_plan":
+                    return json.dumps({"objectives": [question, "Identify supporting observations"]})
+                ids = [item["id"] for item in context["objectives"]]
+                evidence = context["evidence"]
+                pdfs = [item for item in evidence if "physical_page" in item]
+                supported = mode == "abstract" or (mode == "method" and any("earlier checksum" in e["excerpt"] for e in pdfs))
+                if name == "evidence_gaps":
+                    observed["gap"].append(tuple(item["access_level"] for item in evidence))
+                    if pdfs and any(flag in faults for flag in ("storage", "cleanup", "retract")):
+                        supported = False
+                    return json.dumps({"missing_objectives": [] if supported else ids, "conflicting_objectives": []})
+                if name == "evidence_synthesis":
+                    observed["syntheses"].append(tuple(e["evidence_id"] for e in evidence))
+                    if "revision" in faults:
+                        replacement = fixture_for(tmp_path, name="revision.pdf",
+                                                  pages=(ABSTRACT, "Lantern ties use a later checksum."))
+                        replacement.import_into(store)
+                    return json.dumps({"draft": "Scripted synthesis for the fictional collection."})
+                assert name == "research_assessment"
+                observed["verifications"].append(tuple(e["evidence_id"] for e in evidence))
+                chosen = next((e for e in pdfs if "earlier checksum" in e["excerpt"]), evidence[0])
+                return json.dumps({"claims": [{
+                    "subquestion_id": objective, "text": METHODS if mode == "method" else ABSTRACT,
+                    "evidence_ids": [chosen["evidence_id"]], "assessment": "supported" if supported else "insufficient",
+                } for objective in ids]})
+
+        script = Script()
+        return Dependencies(script, ModelPlanner(script), ModelAssessor(script), registry, store,
+                            evidence_roles=EvidenceFirstModel(script), scientific_discovery=True, preserve_provider_rank=True)
+
+    request = ResearchRequest(question)
+    if config == "mixed":
+        run = asyncio.run(run_mixed_fixture_research(request, settings, fixtures, configure, authorized=True))
+    else:
+        with closing(ChromaEvidenceStore(tmp_path / "abstract-only", FakeEmbedding(), "synthetic")) as store:
+            run = asyncio.run(run_research(request, configure(store), settings))
+    return run, observed
+
+
+def mixed_metrics(run):
+    entries = [event.phase_detail["local_import"] for event in run.trace
+               if event.phase_detail and "local_import" in event.phase_detail]
+    return {
+        "candidate_sources": run.candidate_count, "indexed_papers": run.selected_count,
+        "import_attempts": len(entries), "imports": sum(e["outcome"] == "imported" for e in entries),
+        "physical_pages": sum(e.get("pages", 0) for e in entries), "pdf_chunks": sum(e.get("chunks", 0) for e in entries),
+        "logical_tools": run.report.usage.tool_calls, "scripted_models": run.report.usage.model_calls,
+        "unique_evidence": len(run.report.evidence), "valid_page_locators": sum(e.pdf is not None for e in run.report.evidence),
+        "validated_excerpts": len(run.report.evidence), "supported_claims": len(run.report.findings),
+        "required_coverage": len(run.report.plan) - len(run.report.missing_subquestions),
+        "abstained": not run.report.findings, "status": run.report.status, "latency_ms": run.elapsed_ms,
+    }
+
+
+@pytest.mark.parametrize("mode", ["abstract", "method", "priority"])
+def test_mixed_fixture_graph_comparison(tmp_path, pdf_parser, chroma, mode):
+    results = {}
+    for config in ("abstract", "mixed"):
+        root = tmp_path / config
+        root.mkdir()
+        run, observed = mixed_graph(root, config, mode=mode)
+        metrics = results[config] = mixed_metrics(run)
+        assert observed["syntheses"] == observed["verifications"]
+        assert metrics["candidate_sources"] == metrics["indexed_papers"] == 1
+        if mode == "abstract":
+            assert run.report.status == "complete" and metrics["import_attempts"] == 0
+        if mode == "priority":
+            assert run.report.status == "partial" and not run.report.findings
+        if config == "mixed" and mode == "method":
+            assert observed["gap"][0] == ("synthetic",)
+            assert metrics["imports"] == 1 and metrics["physical_pages"] == 2
+            assert {"synthetic", "full_text"} == {e.access_level for e in run.report.evidence}
+            assert {"synthetic", "full_text"} == {r.access_level for r in run.report.references}
+            assert run.report.status == "complete"
+            claim_ids = run.report.findings[0].evidence_ids
+            hit = next(e for e in run.report.evidence if e.evidence_id in claim_ids)
+            assert hit.pdf.physical_page == 2 and hit.excerpt.strip() == METHODS
+            assert "physical page 2" in run.report.render()
+            assert run.report.to_dict()["evidence"]
+        if config == "abstract" and mode == "method":
+            assert run.report.status == "partial" and not run.report.findings
+    print("DAY07KC_COMPARE " + json.dumps({"case": mode, **results}, sort_keys=True))
+
+
+@pytest.mark.parametrize("bad", ["rights", "wrong_title", "wrong_hash", "undiscovered"])
+def test_mixed_fixture_graph_rejects_bad_binding(tmp_path, pdf_parser, chroma, bad, monkeypatch):
+    from researchpilot import full_text
+
+    def should_not_parse(*args, **kwargs):
+        pytest.fail("Unapproved fixture bytes reached Poppler")
+
+    monkeypatch.setattr(full_text, "_command", should_not_parse)
+    fixture = fixture_for(tmp_path)
+    binding = fixture.binding
+    updates = {
+        "rights": {"access": replace(binding.access, usage="unknown")},
+        "wrong_title": {"title": "Another fictional paper"},
+        "wrong_hash": {"expected_pdf_sha256": "0" * 64},
+        "undiscovered": {"paper_id": "fixture-never-discovered"},
+    }
+    fixture = replace(fixture, binding=replace(binding, **updates[bad]))
+    run, _ = mixed_graph(tmp_path, "mixed", fixtures=(fixture,))
+    assert run.candidate_count == 1 and run.report.status == "partial"
+    assert all(e.pdf is None for e in run.report.evidence)
+    assert mixed_metrics(run)["import_attempts"] == (0 if bad == "undiscovered" else 1)
+
+
+@pytest.mark.parametrize("fault", ["retract", "cleanup", "storage"])
+def test_mixed_fixture_graph_retraction_is_fail_closed(tmp_path, pdf_parser, chroma, fault):
+    run, observed = mixed_graph(tmp_path, "mixed", faults=(fault,))
+    assert mixed_metrics(run)["imports"] == 1 and "retraction" in observed["discovery"]
+    assert not run.report.evidence and not run.report.findings and not observed["syntheses"]
+    assert any(issue.status == "retracted" for issue in run.report.source_issues)
+    retrieved, valid = observed["manifest_evidence_after_retraction"]
+    assert retrieved == valid
+    assert (retrieved > 0) == (fault == "storage")
+    if fault == "retract":
+        assert observed["discovery"][-1] == "search"  # A cached non-retracted observation cannot re-enter.
+    else:
+        assert run.report.termination == "provider_error"
+        assert any(event.failure_kind == "quarantine_storage_failure" for event in run.trace)
+
+
+def test_mixed_fixture_graph_rejects_revised_snapshot(tmp_path, pdf_parser, chroma):
+    run, observed = mixed_graph(tmp_path, "mixed", faults=("revision",))
+    assert observed["syntheses"] and not observed["verifications"]
+    assert any(e.status == "snapshot_invalidated" for e in run.trace)
+    assert not run.report.findings and all(item.pdf is None for item in run.report.evidence)
+
+
+def test_mixed_fixture_graph_import_and_tool_limits(tmp_path, pdf_parser, chroma):
+    fixtures = tuple(fixture_for(tmp_path, name=f"fixture-{i}.pdf", slot=f"slot-{i}") for i in range(3))
+    invalid = replace(fixtures[0], binding=replace(fixtures[0].binding, expected_pdf_sha256="0" * 64))
+    run, _ = mixed_graph(tmp_path, "mixed", mode="priority", fixtures=(invalid, *fixtures[1:]))
+    metrics = mixed_metrics(run)
+    assert metrics["import_attempts"] == 2 and metrics["imports"] == 1
+    assert run.report.status == "partial" and metrics["logical_tools"] <= 12
+    limited, _ = mixed_graph(tmp_path, "mixed", fixtures=fixtures, max_tools=3)
+    assert limited.report.usage.tool_calls == 3 and mixed_metrics(limited)["import_attempts"] == 0
+
+
+def test_mixed_fixture_graph_requires_operator_opt_in(tmp_path):
+    from researchpilot.offline_evidence import run_mixed_fixture_research
+    from researchpilot.schemas import ResearchRequest
+
+    pytest.importorskip("langgraph")
+    request = ResearchRequest("How does lantern sorting work?")
+    with pytest.raises(ValueError, match="Explicit local fixture authorization"):
+        asyncio.run(run_mixed_fixture_research(request, load_settings({}), (fixture_for(tmp_path),), None))

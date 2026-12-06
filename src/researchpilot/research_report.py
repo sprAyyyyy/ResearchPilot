@@ -107,6 +107,10 @@ class ResearchReport:
         lines.extend(("", "Verified evidence"))
         for item in ledger.values():
             lines.append(f"- {item.evidence_id} — {item.paper_id} ({_access_label(item.access_level)})")
+            if item.pdf:
+                lines.append(f"  PDF {item.pdf.pdf_sha256}, physical page {item.pdf.physical_page}, "
+                             f"characters [{item.start}, {item.end}), document {item.document_id}")
+                lines.append(f"  Excerpt: {_one_line(item.excerpt)}")
         if not ledger:
             lines.append("- None")
         lines.extend(("", "References"))
