@@ -83,3 +83,8 @@ Day 7H investigates Experiment A's appropriate abstention and adds an
 opt-in offline policy for intent-aware discovery and retrieval novelty.
 The frozen academic execution path and consumed A slot remain in place.
 [Design and constructed comparison](docs/demo/day-07h/SCIENTIFIC_DISCOVERY_DESIGN.md)
+
+Day 7J adds offline opt-in preservation of one eligible provider-ranked
+candidate per original-publication selection window. The frozen Day 7I
+development replay and graph validation are recorded in the
+[rank preservation design](docs/demo/day-07j/RANK_PRESERVATION.md).
