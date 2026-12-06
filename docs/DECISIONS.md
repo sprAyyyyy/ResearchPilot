@@ -266,3 +266,12 @@ deduplicate host retrieval by query and material eligible corpus identity.
 Maintain a conservative evidence gate for origin claims and preserve
 placeholder uncertainty on source types. Compare title and title-plus-abstract
 OpenAlex filters through mock transport before considering paid or live use.
+
+## Day 7J offline provider-rank preservation
+
+Reserve one existing selection opportunity per original-publication window
+for a topical and otherwise eligible high-position normalized search result.
+Track positions before candidate admission and keep the best position per
+canonical ID. Keep local ranking for the remaining opportunities and retain
+all existing evidence and slot limits.
+[Policy and comparative replay](demo/day-07j/RANK_PRESERVATION.md)

@@ -122,6 +122,40 @@ def candidate_rank(signals: dict, intent: ResearchIntent, paper: Paper, covered:
             -int(signals["bibliographic_metadata"]), paper.paper_id)
 
 
+@dataclass(frozen=True, slots=True)
+class SearchPosition:
+    """One normalized tool result position, before graph admission filters."""
+
+    dispatch: int
+    query_sha256: str
+    strategy: str
+    year_from: int | None
+    year_to: int | None
+    normalized_tool_position: int
+    paper_id: str
+
+    @property
+    def order(self) -> tuple[int, int, str]:
+        return self.normalized_tool_position, self.dispatch, self.paper_id
+
+
+def protected_candidate(papers: list[Paper], positions: dict[str, SearchPosition], question: str) -> str | None:
+    topic = terms(question)
+    if not topic:
+        return None
+    eligible = []
+    for paper in papers:
+        position = positions.get(paper.paper_id)
+        if position is None or position.normalized_tool_position > 3:
+            continue
+        title = terms(paper.title or "")
+        if topic & title and topic <= title | terms(paper.abstract or "") and source_kind(paper) not in (
+            "generated_content_signal", "secondary_review_signal",
+        ):
+            eligible.append(position)
+    return min(eligible, key=lambda position: position.order).paper_id if eligible else None
+
+
 def trace_text(value: str | None, maximum: int) -> str | None:
     if not value:
         return None

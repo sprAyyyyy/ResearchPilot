@@ -79,7 +79,7 @@ ORIGIN = "Which original paper introduced prism indexing?"
 
 
 async def graph_case(tmp_path, windows, *, revised, question=ORIGIN, max_papers=3, strategy="broad",
-                     references=(), plan=None, minilm=False):
+                     references=(), plan=None, minilm=False, preserve_rank=False, pages_per_window=2, request_years=(None, None)):
     pytest.importorskip("langgraph")
     pytest.importorskip("chromadb")
     pytest.importorskip("mcp")
@@ -100,7 +100,7 @@ async def graph_case(tmp_path, windows, *, revised, question=ORIGIN, max_papers=
     def upstream(request):
         http_requests.append(request.url.path)
         assert request.url.path == "/works"
-        rows = windows[min((len(http_requests) - 1) // 2, len(windows) - 1)]
+        rows = windows[min((len(http_requests) - 1) // pages_per_window, len(windows) - 1)]
         return httpx.Response(200, json={"results": rows, "meta": {"count": len(rows)}})
 
     class Planner:
@@ -160,8 +160,9 @@ async def graph_case(tmp_path, windows, *, revised, question=ORIGIN, max_papers=
             roles = Roles()
             settings = load_settings({"MAX_MODEL_CALLS": "12", "MAX_TOOL_CALLS": "12", "MAX_RESEARCH_RETRIES": "2"})
             deps = Dependencies(Model(), Planner(), ModelAssessor(ScriptedAssessment()), registry, store, evidence_roles=roles,
-                                scientific_discovery=revised, discovery_search_strategy=provider.search_strategy)
-            run = await run_research(ResearchRequest(question, max_papers=max_papers), deps, settings)
+                                scientific_discovery=revised, discovery_search_strategy=provider.search_strategy,
+                                preserve_provider_rank=preserve_rank)
+            run = await run_research(ResearchRequest(question, *request_years, max_papers=max_papers), deps, settings)
     assert len(http_requests) == len(run.report.search_history) <= 7
     assert run.report.usage.model_calls <= 12 and run.report.usage.tool_calls <= 12
     return run, len(http_requests), sum(retrieval_ms)
@@ -370,3 +371,103 @@ def test_explicit_secondary_requirement_can_complete_with_full_support(tmp_path)
     ))
     assert tuple(o.objective for o in run.report.plan) == (*plan, question)
     assert run.report.status == "complete" and not run.report.missing_subquestions
+
+
+TOP = work(91, "Prism indexing", "A prism redirects the record in prism indexing.", 2001)
+LOCAL = work(92, "Prism indexing", "We introduce prism indexing for catalog searches.", 2019)
+OTHER = work(93, "Prism indexing", "Prism indexing combines catalog results.", 2020)
+UNRELATED = work(94, "Ocean tides", "A tide gauge measures water level.", 2010)
+
+
+def selections(run):
+    assert run.report.termination != "provider_error"
+    return [event.phase_detail for event in run.trace if event.node == "candidate_selection"]
+
+
+def decision(window, key):
+    return next(row for row in window["candidates"] if row["paper_id"] == f"openalex:W{key}")
+
+
+def test_provider_position_protects_relevant_source_without_supporting_priority(tmp_path):
+    pages = ((TOP, LOCAL, OTHER),)
+    reference = ("openalex:W91", "The selected paper was the first to introduce prism indexing.", "insufficient")
+    old, *_ = asyncio.run(graph_case(tmp_path / "old", pages, revised=True))
+    new, *_ = asyncio.run(graph_case(tmp_path / "new", pages, revised=True, preserve_rank=True, references=(reference,)))
+    old_first, new_first = selections(old)[0], selections(new)[0]
+    assert old_first["eligible_paper_ids"] == ("openalex:W92",)
+    assert new_first["eligible_paper_ids"] == ("openalex:W91",)
+    protected = decision(new_first, 91)
+    assert protected["provider_rank_protected"] and protected["decision"] == "indexed"
+    position = protected["search_position"]
+    assert position["normalized_tool_position"] == 1 and position["dispatch"] == 1
+    assert position["strategy"] == "broad" and len(position["query_sha256"]) == 64
+    assert (position["year_from"], position["year_to"]) == (1000, 2100)
+    assert any(event.node == "evidence_acquisition" and event.evidence_ids for event in new.trace)
+    assert any(item.paper_id == "openalex:W91" for item in new.report.evidence)
+    assert not new.report.findings and new.report.status == "partial"
+
+
+@pytest.mark.parametrize("first", [
+    UNRELATED,
+    work(94, "Prism indexing", None, 2010),
+    TOP | {"id": "https://openalex.org/W94", "is_retracted": True},
+    TOP | {"id": "https://openalex.org/W94", "publication_year": 2200},
+])
+def test_protection_does_not_bypass_topic_abstract_or_scope(tmp_path, first):
+    run, *_ = asyncio.run(graph_case(tmp_path, ((first, TOP, LOCAL),), revised=True, preserve_rank=True))
+    window = selections(run)[0]
+    assert window["eligible_paper_ids"] == ("openalex:W91",)
+    assert decision(window, 91)["search_position"]["normalized_tool_position"] == 2
+    assert all(not row.get("provider_rank_protected") for row in window["candidates"]
+               if row["paper_id"] == "openalex:W94")
+    assert all(item.paper_id != "openalex:W94" or first is UNRELATED for item in run.report.evidence)
+
+
+def test_cross_query_ties_and_duplicates_preserve_earliest_best_position(tmp_path):
+    pages = ((UNRELATED, TOP, LOCAL), (OTHER, TOP, LOCAL), (TOP, OTHER, LOCAL))
+    run, *_ = asyncio.run(graph_case(
+        tmp_path, pages, revised=True, preserve_rank=True, pages_per_window=1,
+    ))
+    first, later, *_ = selections(run)
+    assert first["eligible_paper_ids"] == ("openalex:W93",)
+    assert decision(first, 91)["search_position"]["dispatch"] == 1
+    assert decision(first, 91)["search_position"]["normalized_tool_position"] == 2
+    assert later["eligible_paper_ids"] == ("openalex:W93", "openalex:W91")
+    assert decision(later, 91)["provider_rank_protected"]
+    assert decision(later, 91)["search_position"]["normalized_tool_position"] == 1
+    assert run.selected_count == 3 and run.candidate_count == 4
+    assert any(item.paper_id == "openalex:W91" for item in run.report.evidence)
+
+
+def test_retraction_quarantine_keeps_consumed_slot_and_blocks_return(tmp_path):
+    pages = ((TOP, LOCAL, OTHER), (TOP | {"is_retracted": True}, LOCAL, OTHER), (TOP, LOCAL, OTHER))
+    run, *_ = asyncio.run(graph_case(tmp_path, pages, revised=True, preserve_rank=True))
+    first, second, last = selections(run)
+    assert decision(first, 91)["provider_rank_protected"]
+    assert "openalex:W91" not in second["eligible_paper_ids"] and "openalex:W91" not in last["eligible_paper_ids"]
+    assert last["index_slots_consumed"] == run.selected_count == 3
+    assert len(last["eligible_paper_ids"]) == 2
+    assert all(item.paper_id != "openalex:W91" for item in run.report.evidence)
+
+
+def test_one_slot_stays_consumed_when_new_high_ranked_source_arrives(tmp_path):
+    run, *_ = asyncio.run(graph_case(
+        tmp_path, ((LOCAL,), (TOP,)), revised=True, preserve_rank=True, max_papers=1,
+    ))
+    windows = selections(run)
+    assert len(windows) >= 2
+    assert windows[0]["eligible_paper_ids"] == windows[-1]["eligible_paper_ids"] == ("openalex:W92",)
+    assert decision(windows[-1], 91)["decision"] == "selection_or_time_limit"
+    assert not decision(windows[-1], 91)["provider_rank_protected"]
+    assert run.selected_count == 1
+
+
+def test_no_eligible_protection_falls_back_to_day07h(tmp_path):
+    noise = tuple(work(key, "Ocean tides", "A tide gauge measures water level.", 2010) for key in (94, 95, 96))
+    run, *_ = asyncio.run(graph_case(
+        tmp_path, ((*noise, LOCAL),), revised=True, preserve_rank=True, max_papers=4,
+    ))
+    first = selections(run)[0]
+    assert first["eligible_paper_ids"][0] == "openalex:W92"
+    assert decision(first, 92)["search_position"]["normalized_tool_position"] == 4
+    assert not any(row.get("provider_rank_protected") for row in first["candidates"])

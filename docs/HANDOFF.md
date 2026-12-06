@@ -1083,3 +1083,11 @@ first-person wording. The hosted production path stays frozen. Each offline
 OpenAlex instance uses one fixed strategy, and public search pricing does not
 establish live account or quota compatibility.
 [Remediation and regression details](demo/day-07h/SCIENTIFIC_DISCOVERY_DESIGN.md)
+
+### Day 7J offline rank preservation
+
+Review the [policy, validation, and replay results](demo/day-07j/RANK_PRESERVATION.md).
+Run the locked full profile with `pytest -q tests/test_day07h.py` to exercise
+the graph regressions. The authoritative journal and archive were unavailable
+in the approved environment. Keep the replay inputs and evaluator outputs
+private.
