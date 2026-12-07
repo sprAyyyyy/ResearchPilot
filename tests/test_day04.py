@@ -423,12 +423,14 @@ def academic_refresh_peer(monkeypatch, tmp_path, processes):
     return _start_academic_peer(monkeypatch, tmp_path, "refresh")
 
 
-def _start_academic_peer(monkeypatch, tmp_path, access):
+def _start_academic_peer(monkeypatch, tmp_path, access, *, epoch_journal=None):
     marker = tmp_path / "requests"
     script = tmp_path / "academic_peer.py"
     script.write_text("""
 import asyncio
 import sys
+import sqlite3
+from contextlib import closing
 import httpx
 from pathlib import Path
 from functools import partial
@@ -441,12 +443,20 @@ marker = Path(sys.argv[1])
 work = {"id": "https://openalex.org/W123", "title": "Mock academic metadata", "publication_year": 2024,
         "is_retracted": False, "primary_location": {"landing_page_url": "https://example.org/?token=private"}}
 scenario = sys.argv[2]
+accounting = Path(sys.argv[3]) if len(sys.argv) > 3 else marker.with_suffix(".accounting")
+epoch_journal = Path(sys.argv[4]) if len(sys.argv) > 4 else None
 if scenario in ("abstract", "refresh") or scenario.startswith("review_"):
     work["abstract_inverted_index"] = {"Academic": [0], "retrieval": [1]}
 
 def transport(request):
     assert request.url.host == "api.openalex.org"
     assert request.url.params["api_key"] == "mock-key"
+    if epoch_journal is not None:
+        with closing(sqlite3.connect(epoch_journal)) as db:
+            assert db.execute("SELECT reserved_usd,status FROM prospective_run").fetchall() == [
+                ("3.710592", "unresolved")
+            ]
+        assert accounting.read_text().splitlines()[-1].endswith(" started")
     with marker.open("a") as log:
         log.write(request.url.path + "\\n")
     if request.url.path == "/rate-limit":
@@ -478,7 +488,7 @@ async def main():
         cache = PaperCache(marker.with_suffix(".sqlite3"), 60)
         provider = OpenAlexProvider(
             http, api_key="mock-key", cache=cache, retries=0, refresh_singletons=sys.argv[2] == "refresh",
-            account_event=partial(append_event, marker.with_suffix(".accounting")),
+            account_event=partial(append_event, accounting, durable=epoch_journal is not None),
         )
         if scenario.startswith("review_"):
             await serve_academic(provider)
@@ -501,7 +511,19 @@ asyncio.run(main())
             trace.academic_http_accounting = read_accounting(marker.with_suffix(".accounting"))
 
     monkeypatch.setenv("OPENALEX_API_KEY", "mock-key")
-    monkeypatch.setattr(adapter, "_transport", transport)
+    if epoch_journal is None:
+        monkeypatch.setattr(adapter, "_transport", transport)
+    else:
+        def mock_peer(*, command, args, env):
+            assert "--durable-accounting" in args
+            accounting = args[args.index("--accounting") + 1]
+            return StdioServerParameters(
+                command=command,
+                args=["-I", str(script), str(marker), access, accounting, str(epoch_journal)],
+                env=env,
+            )
+
+        monkeypatch.setattr(adapter, "StdioServerParameters", mock_peer)
     return marker
 
 
@@ -1002,7 +1024,16 @@ def test_prospective_evidence_first_academic_stdio_chroma_application(monkeypatc
     _evidence_first_application(monkeypatch, tmp_path, prospective_incident)
 
 
-def _evidence_first_application(monkeypatch, tmp_path, incident=None):
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
+    reason="requires the full application profile",
+)
+@pytest.mark.parametrize("export_failure", [False, True])
+def test_epoch_evidence_first_academic_stdio_chroma_application(monkeypatch, tmp_path, prospective_incident, export_failure):
+    _evidence_first_application(monkeypatch, tmp_path, prospective_incident, epoch_run=True, export_failure=export_failure)
+
+
+def _evidence_first_application(monkeypatch, tmp_path, incident=None, *, epoch_run=False, export_failure=False):
     """Mock upstream model and paper HTTP while running the real host workflow."""
     import os
     from datetime import date
@@ -1016,7 +1047,9 @@ def _evidence_first_application(monkeypatch, tmp_path, incident=None):
     from researchpilot.model_research import EVIDENCE_FIRST_PROMPT_VERSION
 
     prospective = incident is not None
-    peer = _start_academic_peer(monkeypatch, tmp_path, "review_experimental")
+    output = tmp_path / "epoch-output"
+    epoch_journal = tmp_path / "epoch-private" / "epoch.sqlite3" if epoch_run else None
+    peer = _start_academic_peer(monkeypatch, tmp_path, "review_experimental", epoch_journal=epoch_journal)
     question = "What academic retrieval topic does the mock abstract mention?"
     today = date.today()
     settings = load_settings({
@@ -1030,7 +1063,25 @@ def _evidence_first_application(monkeypatch, tmp_path, incident=None):
         Price(APPROVED_MODEL, Decimal("0.75"), Decimal("4.50"), today), today, 49, today,
     )
     access = AcademicAccess(grant, settings, tmp_path, journal=journal)
-    if prospective:
+    if epoch_run:
+        from researchpilot.application import epoch
+        from researchpilot.application import live
+
+        _, revision, build_access, _ = incident
+        template = build_access()
+        epoch_journal.parent.mkdir(mode=0o700)
+        output.mkdir(mode=0o700)
+        epoch.provision_epoch(epoch_journal, revision, approved=True)
+        question = epoch.EPOCH_SLOTS["A2"]
+        approval = epoch.EpochApproval(
+            "A2", question, revision, True, True, epoch.pacific_today(), epoch.pacific_today(), epoch.pacific_today(),
+        )
+        access = epoch.EpochAccess(
+            template.settings, tmp_path, journal=epoch_journal, execution=approval,
+            price=template.approval.price, quota_verified_on=template.approval.openalex_quota_verified_on,
+            billing=template.approval.billing, accounting_path=output / "academic-http.log",
+        )
+    elif prospective:
         from researchpilot.application import experiments
         from researchpilot.application.live import _export_result
 
@@ -1046,6 +1097,17 @@ def _evidence_first_application(monkeypatch, tmp_path, incident=None):
         body = json.loads(request.content)
         schema = body.get("response_format", {}).get("json_schema", {}).get("name")
         calls.append(schema)
+        if epoch_run:
+            import sqlite3
+            from contextlib import closing
+
+            with closing(sqlite3.connect(epoch_journal)) as db:
+                assert db.execute("SELECT reserved_usd,status FROM prospective_run").fetchone() == (
+                    "3.710592", "unresolved",
+                )
+                assert db.execute("SELECT status FROM attempt_audit ORDER BY ordinal DESC LIMIT 1").fetchone() == (
+                    "unresolved",
+                )
         content = json.loads(body["messages"][-1]["content"])
         message = {"role": "assistant"}
         if schema == "research_plan":
@@ -1086,13 +1148,16 @@ def _evidence_first_application(monkeypatch, tmp_path, incident=None):
             "choices": [{"finish_reason": "tool_calls" if schema is None else "stop", "message": message}],
         })
 
-    minilm = os.getenv("RESEARCHPILOT_TEST_MINILM_CACHE")
+    minilm = None if epoch_run else os.getenv("RESEARCHPILOT_TEST_MINILM_CACHE")
     if minilm:
         access.cache_dir = Path(minilm)
     service = ResearchService(
         academic=access,
         embedding_factory=MiniLMEmbedding if minilm else lambda _: FakeEmbedding(),
         model_transport=httpx.MockTransport(respond),
+        academic_provider_factory=(
+            (lambda: MCPAcademicProvider("academic", accounting_path=access.accounting_path)) if epoch_run else None
+        ),
     )
     if prospective:
         assert not service.academic_enabled
@@ -1113,7 +1178,51 @@ def _evidence_first_application(monkeypatch, tmp_path, incident=None):
     assert peer.read_text().splitlines() == ["/rate-limit", "/rate-limit", "/works", "/rate-limit", "/works"]
     assert any(e.node == "evidence_acquisition" and e.status == "retrieved" for e in stored.run.trace)
 
-    if prospective:
+    if epoch_run:
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect(epoch_journal)) as db:
+            assert db.execute("SELECT ordinal,status FROM attempt_audit ORDER BY ordinal").fetchall() == [
+                (ordinal, "response") for ordinal in range(1, 7)
+            ]
+            http = json.loads(db.execute("SELECT evidence FROM epoch_evidence WHERE kind='http'").fetchone()[0])
+            assert http["requests"] == 5
+        assert epoch.epoch_status(epoch_journal)["review_required"]
+        if export_failure:
+            write_bytes = Path.write_bytes
+
+            def fail_markdown(path, data):
+                if path == output / "report.md":
+                    raise OSError("injected write failure")
+                return write_bytes(path, data)
+
+            monkeypatch.setattr(Path, "write_bytes", fail_markdown)
+            with pytest.raises(OSError, match="injected write failure"):
+                live._publish_epoch_result(output, stored, access)
+        else:
+            live._publish_epoch_result(output, stored, access)
+            assert (output / "report.md").stat().st_size > 0
+        assert epoch.epoch_status(epoch_journal)["admissions"] == [
+            ("A2", stored.run_id, "complete", report.termination, 0),
+        ]
+        assert epoch.epoch_status(epoch_journal)["aggregate_reserved_usd"] == "12.368640"
+        next_approval = replace(approval, slot="B", question=epoch.EPOCH_SLOTS["B"])
+        following = epoch.EpochAccess(
+            template.settings, tmp_path, journal=epoch_journal, execution=next_approval,
+            price=template.approval.price, quota_verified_on=template.approval.openalex_quota_verified_on,
+            billing=template.approval.billing, accounting_path=tmp_path / "next-http.log",
+        )
+        with pytest.raises(AcademicUnavailable, match="review_required"):
+            following.reserve(next_approval.question, operator_run=True)
+        disposition = epoch.EpochReview(stored.run_id, "fixture external reviewer", "reconciled", "Mock records", "continue")
+        if export_failure:
+            with pytest.raises(AcademicUnavailable, match="integrity_review_required"):
+                epoch.record_epoch_review(epoch_journal, revision, disposition, owner_approved=True)
+        else:
+            epoch.record_epoch_review(epoch_journal, revision, disposition, owner_approved=True)
+            assert not epoch.epoch_status(epoch_journal)["review_required"]
+    elif prospective:
         assert "recovery" not in report.execution
         assert report.execution["experiment"]["slot"] == "A"
         assert report.execution["aggregate_estimated_ceiling_usd"] == "50.00"

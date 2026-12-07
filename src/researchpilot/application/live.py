@@ -11,10 +11,14 @@ from pathlib import Path
 
 from ..config import load_settings
 from ..embeddings import MINILM_MODEL, MINILM_REVISION
+from ..mcp_integration.client import MCPAcademicProvider
 from ..schemas import ResearchRequest
 from .academic import (
     APPROVED_MODEL, EXPERIMENTAL_RUN_LIMIT, EXPERIMENTAL_TOTAL_LIMIT, QUESTIONS, STANDARD_RATES,
     AcademicAccess, AcademicUnavailable, BillingAuthorization, LiveApproval, Price,
+)
+from .epoch import (
+    EpochAccess, EpochApproval, EpochReview, bind_epoch_blind, epoch_status, provision_epoch, record_epoch_review,
 )
 from .experiments import ExperimentAccess, ExperimentApproval, bind_blind, provision, status
 from .export import markdown
@@ -113,12 +117,17 @@ def _prospective(args, journal: Path) -> None:
                    approved=os.environ.get("RESEARCHPILOT_BLIND_BINDING_APPROVED") == "true")
         return
 
+    _run_experiment(args, journal, revision, slot=args.run_experiment)
+
+
+def _run_experiment(args, journal: Path, revision: str, *, slot: str, epoch: bool = False) -> None:
     env = os.environ
-    slot = args.run_experiment
+    prefix = "RESEARCHPILOT_EPOCH_EXPERIMENT" if epoch else "RESEARCHPILOT_EXPERIMENT"
+    live_flag = "RESEARCHPILOT_EPOCH_LIVE_APPROVED" if epoch else "RESEARCHPILOT_LIVE_APPROVED"
     if (
-        env.get("RESEARCHPILOT_LIVE_APPROVED") != "true"
-        or env.get(f"RESEARCHPILOT_EXPERIMENT_{slot}_GENERATION_APPROVED") != "true"
-        or env.get(f"RESEARCHPILOT_EXPERIMENT_{slot}_APPROVED_QUESTION") != args.question
+        env.get(live_flag) != "true"
+        or env.get(f"{prefix}_{slot}_GENERATION_APPROVED") != "true"
+        or env.get(f"{prefix}_{slot}_APPROVED_QUESTION") != args.question
         or not args.accept_estimated_billing or args.question is None
         or env.get("RESEARCHPILOT_BILLING_BOUND_STATUS") != "owner_accepted_estimate"
         or env.get("RESEARCHPILOT_PRICING_BASIS") != "standard_global"
@@ -131,12 +140,31 @@ def _prospective(args, journal: Path) -> None:
     request = ResearchRequest(args.question)
     cache = Path(env["RESEARCHPILOT_MINILM_CACHE"])
     _verify_experimental_prerequisites(journal, args.output, cache)
-    access = ExperimentAccess(
-        load_settings(), cache, journal=journal,
-        execution=ExperimentApproval(
-            slot, request.question, revision, generation_approved=True, live_approved=True,
-            account_verified_on=date.fromisoformat(env["RESEARCHPILOT_ACCOUNT_VERIFIED_ON"]),
-        ),
+    approval_fields = dict(
+        generation_approved=True, live_approved=True,
+        account_verified_on=date.fromisoformat(env["RESEARCHPILOT_ACCOUNT_VERIFIED_ON"]),
+    )
+    access_type = ExperimentAccess
+    access_options = {}
+    service_options = {}
+    if epoch:
+        if request.question != args.question:
+            raise AcademicUnavailable("academic_experiment_question_mismatch")
+        execution = EpochApproval(
+            slot, request.question, revision, **approval_fields,
+            model_verified_on=date.fromisoformat(env["RESEARCHPILOT_EPOCH_MODEL_VERIFIED_ON"]),
+            limits_verified_on=date.fromisoformat(env["RESEARCHPILOT_EPOCH_LIMITS_VERIFIED_ON"]),
+        )
+        accounting_path = args.output.resolve() / "academic-http.log"
+        access_type = EpochAccess
+        access_options["accounting_path"] = accounting_path
+        service_options["academic_provider_factory"] = lambda: MCPAcademicProvider(
+            "academic", accounting_path=accounting_path,
+        )
+    else:
+        execution = ExperimentApproval(slot, request.question, revision, **approval_fields)
+    access = access_type(
+        load_settings(), cache, journal=journal, execution=execution, **access_options,
         price=Price(APPROVED_MODEL, *STANDARD_RATES, date.fromisoformat(env["RESEARCHPILOT_PRICE_VERIFIED_ON"])),
         quota_verified_on=date.fromisoformat(env["RESEARCHPILOT_QUOTA_VERIFIED_ON"]),
         billing=BillingAuthorization(
@@ -146,8 +174,19 @@ def _prospective(args, journal: Path) -> None:
     )
     args.output.mkdir(mode=0o700, exist_ok=False)
     try:
-        result = asyncio.run(ResearchService(academic=access).research(request, "academic", operator_run=True))
-        _export_result(args.output, result)
+        if epoch:
+            fd = os.open(args.output.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        result = asyncio.run(ResearchService(academic=access, **service_options).research(
+            request, "academic", operator_run=True,
+        ))
+        if epoch:
+            _publish_epoch_result(args.output, result, access)
+        else:
+            _export_result(args.output, result)
     except (Exception, KeyboardInterrupt) as exc:
         try:
             (args.output / "failure.json").write_text(json.dumps({
@@ -159,8 +198,49 @@ def _prospective(args, journal: Path) -> None:
         if isinstance(exc, AcademicUnavailable):
             raise
         raise AcademicUnavailable("academic_experiment_report_unavailable") from None
+    if epoch and not any(
+        run_id == result.run_id and not locked
+        for _, run_id, _, _, locked in epoch_status(journal)["admissions"]
+    ):
+        raise AcademicUnavailable("academic_experiment_review_required")
     if result.run.report.status != "complete":
         raise AcademicUnavailable(f"academic_experiment_{result.run.report.status}")
+
+
+def _epoch(args) -> None:
+    from .epoch import PRODUCTION_JOURNAL
+
+    journal = PRODUCTION_JOURNAL
+    if args.second_run_approved or (args.question is not None and not args.run_epoch):
+        raise AcademicUnavailable("academic_authorization_invalid")
+    if args.provision_epoch:
+        provision_epoch(journal, _verify_revision(),
+                        approved=os.environ.get("RESEARCHPILOT_EPOCH_PROVISION_APPROVED") == "true")
+        return
+    if (
+        journal.resolve() != journal or not journal.is_file() or journal.stat().st_mode & 0o077
+        or journal.parent.stat().st_mode & 0o077
+    ):
+        raise AcademicUnavailable("academic_private_paths_required")
+    if args.epoch_status:
+        print(json.dumps(epoch_status(journal), indent=2))
+        return
+    revision = _verify_revision()
+    if args.record_epoch_review is not None:
+        review = EpochReview(**json.loads(args.record_epoch_review.read_text(encoding="utf-8")))
+        record_epoch_review(journal, revision, review,
+                            owner_approved=os.environ.get("RESEARCHPILOT_EPOCH_REVIEW_APPROVED") == "true")
+        return
+    if args.bind_epoch_blind_question is not None:
+        bind_epoch_blind(journal, revision, args.bind_epoch_blind_question,
+                         approved=os.environ.get("RESEARCHPILOT_EPOCH_BLIND_BINDING_APPROVED") == "true")
+        return
+    _run_experiment(args, journal, revision, slot=args.run_epoch, epoch=True)
+
+
+def _publish_epoch_result(output: Path, result: StoredRun, access: EpochAccess) -> None:
+    _export_result(output, result)
+    access.record_publication(result.run_id)
 
 
 def _export_result(output: Path, result: StoredRun) -> None:
@@ -178,12 +258,23 @@ def main() -> None:
     action.add_argument("--experiment-status", action="store_true")
     action.add_argument("--bind-blind-question")
     action.add_argument("--run-experiment", choices=("A", "B", "C"))
+    action.add_argument("--provision-epoch", action="store_true")
+    action.add_argument("--epoch-status", action="store_true")
+    action.add_argument("--record-epoch-review", type=Path)
+    action.add_argument("--bind-epoch-blind-question")
+    action.add_argument("--run-epoch", choices=("A2", "B", "C"))
     parser.add_argument("--question")
     parser.add_argument("--second-run-approved", action="store_true")
     parser.add_argument("--accept-estimated-billing", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
+        if (
+            args.provision_epoch or args.epoch_status or args.record_epoch_review is not None
+            or args.bind_epoch_blind_question is not None or args.run_epoch
+        ):
+            _epoch(args)
+            return
         journal = Path(os.environ["RESEARCHPILOT_LIVE_JOURNAL"])
         if args.provision_experiments or args.experiment_status or args.bind_blind_question is not None or args.run_experiment:
             _prospective(args, journal)
@@ -250,7 +341,7 @@ def main() -> None:
             parser.exit(1, f"Research outcome: {result.run.report.status}\n")
     except AcademicUnavailable as exc:
         parser.exit(1, f"Academic execution unavailable: {exc}\n")
-    except (KeyError, OSError, ValueError):
+    except (KeyError, OSError, TypeError, ValueError):
         parser.exit(1, "Invalid operator configuration or artifact path\n")
 
 

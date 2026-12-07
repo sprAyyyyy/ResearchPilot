@@ -397,3 +397,12 @@ for hosts, actual access and use, request and byte limits, parser isolation,
 and private artifact retention. Keep the evaluator ledger outside discovery.
 The [proposed Day 7K preflight](demo/day-07k/ACQUISITION_PREFLIGHT_PROTOCOL.md)
 has not been executed. Independent scientific acceptance remains pending.
+
+### Day 7M-1 separate prospective authorization
+
+The owner ended historical resource recovery. The existing evidence and
+authorization remain unavailable or unverified. The proposed v2 journal
+carries forward the repository-recorded historical estimates and has separate
+provisioning and generation gates. Production grant provisioning and real
+scientific execution remain pending.
+[Historical closure, proposed controls and scientific prerequisites](demo/day-07m/PROSPECTIVE_EPOCH.md)

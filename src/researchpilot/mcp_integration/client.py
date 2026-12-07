@@ -141,7 +141,7 @@ class _TracedReader:
 
 
 @asynccontextmanager
-async def _transport(mode: Mode, trace: _Trace):
+async def _transport(mode: Mode, trace: _Trace, accounting_path: Path | None = None):
     env = {}
     if mode == "academic":
         env = {name: os.environ[name] for name in ACADEMIC_HTTP_ENV if name in os.environ}
@@ -150,9 +150,17 @@ async def _transport(mode: Mode, trace: _Trace):
     # The SDK merges its OS-only environment allowlist. Never surface raw child stderr.
     if mode == "academic":
         with TemporaryDirectory(prefix="researchpilot-academic-") as directory:
-            path = Path(directory) / "requests.log"
-            path.touch(mode=0o600)
-            params = StdioServerParameters(command=sys.executable, args=[*args, "--accounting", str(path)], env=env)
+            path = accounting_path if accounting_path is not None else Path(directory) / "requests.log"
+            path.touch(mode=0o600, exist_ok=False)
+            args += ["--accounting", str(path)]
+            if accounting_path is not None:
+                fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                args.append("--durable-accounting")
+            params = StdioServerParameters(command=sys.executable, args=args, env=env)
             try:
                 async with stdio_client(params, errlog=subprocess.DEVNULL) as (reader, writer):
                     yield _TracedReader(reader, trace), _TracedWriter(writer, trace)
@@ -181,12 +189,14 @@ class MCPAcademicProvider:
 
     def __init__(
         self, mode: Mode = "synthetic", *, connect_timeout: float = 5, request_timeout: float = 10,
+        accounting_path: Path | None = None,
     ) -> None:
         if mode not in ("synthetic", "academic"):
             raise ValueError("Invalid paper mode")
         if any(not math.isfinite(value) or not 0 < value <= 60 for value in (connect_timeout, request_timeout)):
             raise ValueError("MCP timeout must be positive and at most 60 seconds")
         self._mode = mode
+        self._accounting_path = accounting_path
         self._connect_timeout = connect_timeout
         self._request_timeout = request_timeout
         self._trace = _Trace()
@@ -221,7 +231,11 @@ class MCPAcademicProvider:
             if name.startswith("mcp.") and isinstance(logger, logging.Logger):
                 logger.addFilter(_safe_sdk_log)
         token = _quiet_sdk.set(True)
-        client = Client(_transport(self.mode, self._trace), cache=None, read_timeout_seconds=self._request_timeout)
+        client = Client(
+            (_transport(self.mode, self._trace) if self._accounting_path is None
+             else _transport(self.mode, self._trace, self._accounting_path)),
+            cache=None, read_timeout_seconds=self._request_timeout,
+        )
         started = monotonic()
         stack = AsyncExitStack()
         try:

@@ -98,3 +98,9 @@ Day 7K-C connects authorized fictional local PDFs to the offline
 evidence-first graph. The controlled comparison covers abstract sufficiency,
 a method detail recovered from a physical PDF page and priority abstention.
 Autonomous acquisition and production activation remain deferred.
+
+Day 7M-1 closes historical resource recovery by owner decision and adds a
+separate offline-tested prospective authorization epoch. Scientific readiness,
+production provisioning and per-slot generation remain blocked pending
+independent review and separate authorization.
+[Historical closure and prospective controls](docs/demo/day-07m/PROSPECTIVE_EPOCH.md)
