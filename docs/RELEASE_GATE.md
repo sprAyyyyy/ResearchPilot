@@ -413,3 +413,24 @@ Controlled academic mixed-evidence wiring is tested offline. Real-document
 rights, parser isolation, production authorization and scientific validation
 remain pending. Keep the real mixed-evidence operator path blocked.
 [Readiness record](demo/day-07m/ACADEMIC_MIXED_EVIDENCE.md)
+
+### Day 7M-3B isolated worker gate
+
+The offline candidate passed the combined C01–C20 verification on the
+recorded WSL2 environment. Production PDF readiness remains **BLOCKED**.
+The exact target deployment and worker need independent review and owner
+approval. Document rights, generation authorization and the existing
+scientific acceptance procedure remain separate gates. Scientific
+validation status is **NOT EXECUTED**.
+[Worker verification and deployment prerequisites](demo/day-07m/PDF_WORKER_READINESS.md)
+
+### Day 7M-3D mandatory target-host acceptance
+
+Run the documented deployment acceptance command from the exact clean
+revision under the target user manager. The procedure requires the full
+CPU, explicit isolation, lifecycle fault and isolated comparison
+inventories, the original CI XML gate and frozen synthetic replay.
+Standard hosted CI verifies its portable profile. Production PDF
+readiness remains **BLOCKED** and requires independent re-review and
+separate owner approval.
+[Mandatory target-host acceptance](demo/day-07m/PDF_WORKER_READINESS.md#mandatory-acceptance-command)

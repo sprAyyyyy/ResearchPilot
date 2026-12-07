@@ -110,3 +110,16 @@ existing scientific discovery and local mixed-evidence graph in offline
 fixtures. The real-document parser, rights approvals and production gate
 remain pending.
 [Controlled academic workflow](docs/demo/day-07m/ACADEMIC_MIXED_EVIDENCE.md)
+
+Day 7M-3B binds the mixed-evidence fixture service to a fixed fictional MCP
+stdio peer with durable mock HTTP accounting. Shareable artifacts omit the
+authoritative accounting path. The isolated PDF worker candidate passed the
+combined fictional checks on local WSL2. Production PDF admission remains
+blocked pending independent review and owner authorization.
+[Parser worker readiness](docs/demo/day-07m/PDF_WORKER_READINESS.md)
+
+Day 7M-3D adds durable ownership of unresolved transient units and a
+separate bounded host acquisition service. The deployment acceptance
+procedure verifies the required standard and target-host inventories.
+Production PDF readiness remains blocked.
+[Lifecycle and target-host acceptance](docs/demo/day-07m/PDF_WORKER_READINESS.md#day-7m-3d-lifecycle-and-target-host-acceptance)

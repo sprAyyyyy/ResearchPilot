@@ -97,7 +97,6 @@ class ResearchService:
         self._store_factory = store_factory
         self._runner = runner
         self._academic = academic
-        self._controlled_academic_provider = academic_provider_factory is not None
         self._academic_provider_factory = academic_provider_factory or (lambda: MCPAcademicProvider("academic"))
         self._embedding_factory = embedding_factory
         self._model_transport = model_transport
@@ -126,7 +125,7 @@ class ResearchService:
             raise AcademicUnavailable("academic_mixed_evidence_approval_required")
         if mixed is not None and (
             mixed.trusted_offline_fixtures is not True or not isinstance(self._model_transport, httpx.MockTransport)
-            or not self._controlled_academic_provider or academic.settings.allow_cloud_private_input
+            or academic.settings.allow_cloud_private_input
         ):
             raise AcademicUnavailable("academic_pdf_parser_isolation_unverified")
         if self._slots.locked():
@@ -137,6 +136,11 @@ class ResearchService:
             run_id = uuid4().hex
             corpus = "academic" if academic else "synthetic"
             provider = self._academic_provider_factory() if academic else self._provider_factory()
+            if mixed is not None and (
+                type(provider) is not MCPAcademicProvider
+                or not provider.uses_offline_fixture(academic.accounting_path, academic.journal)
+            ):
+                raise AcademicUnavailable("academic_pdf_parser_isolation_unverified")
             if provider.mode != corpus:
                 raise ValueError("Provider source must match the execution mode")
             settings = self._settings

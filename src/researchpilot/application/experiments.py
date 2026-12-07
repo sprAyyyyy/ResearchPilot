@@ -225,12 +225,15 @@ class ExperimentAccess(AcademicAccess):
     def _prospective_limit(self) -> Decimal:
         return TOTAL_LIMIT - self._carry_forward
 
-    def _preflight_metadata(self) -> dict:
+    def _public_preflight_metadata(self) -> dict:
         return {
             "quota_verified_on": self.approval.openalex_quota_verified_on.isoformat(),
             "account_verified_on": self.execution.account_verified_on.isoformat(),
             "experiment_generation_approved": True,
         }
+
+    def _private_preflight_metadata(self) -> dict:
+        return {}
 
     def __init__(
         self, settings: Settings, cache_dir: Path, *, journal: Path, execution: ExperimentApproval,
@@ -271,7 +274,8 @@ class ExperimentAccess(AcademicAccess):
         price, reservation = self._validate_reservation(question, operator_run=operator_run)
         approval = self.execution
         run_id = run_id or uuid4().hex
-        provenance = self.approval.billing_metadata(price) | self._preflight_metadata()
+        provenance = self.approval.billing_metadata(price) | self._public_preflight_metadata()
+        private_audit = provenance | self._private_preflight_metadata()
         with _journal(self.journal, write=True) as db:
             revision = self._read_grant(db)
             if revision != approval.revision:
@@ -292,7 +296,7 @@ class ExperimentAccess(AcademicAccess):
                 raise AcademicUnavailable("academic_experiment_run_identity_conflict")
             db.execute(
                 "INSERT INTO prospective_run VALUES (?, ?, ?, ?, ?, 'unresolved', NULL, 0)",
-                (approval.slot, run_id, question, str(reservation), json.dumps(provenance, sort_keys=True)),
+                (approval.slot, run_id, question, str(reservation), json.dumps(private_audit, sort_keys=True)),
             )
         self._run_id = run_id
         return ModelMeter(self.approval, price, self.suspend, access=self, run_id=run_id, experiment={

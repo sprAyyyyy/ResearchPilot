@@ -44,3 +44,64 @@ trusted fixtures already pass.
    does not attest to permitted local processing or excerpt transmission.
 3. Why preserve exact page offsets and hashes? The verifier and reviewer
    can resolve each citation against the same retained document revision.
+
+## Day 7M-3B one-shot PDF worker
+
+A subprocess timeout limits how long the caller waits. It does not restrict
+which files the process can open or which connections it can make, and a
+detached child can survive a process-group signal. A network namespace
+isolates routing and the abstract Unix namespace. The pathname Unix socket
+boundary comes from the restricted filesystem, and inherited connected
+sockets remain usable even after switching namespaces. Close unrelated
+descriptors before parsing.
+
+The mount namespace limits which files can be made visible. PID namespace
+init gives the kernel a way to reclaim descendants that call `setsid()`.
+The per-process address-space limit remains useful for each native command.
+The cgroup adds a shared budget for memory, CPU and tasks across the launcher,
+parser and descendants. A temporary mount bounds writable storage separately.
+
+`pdf_worker.py` owns the single deadline, byte protocol and cleanup.
+`_pdf_worker_bootstrap.py` establishes confinement before calling the existing
+Poppler extraction routine in `full_text.py`. The academic graph requests
+the import after abstract evidence leaves gaps. The host attaches validated
+pages through the same Manifest v3 ledger and citations that the investigator
+and verifier already use.
+
+Reproduce the explicit worker suite before review. Run the timeout and
+cancellation cases and explain why a cgroup stop and PID namespace exit are
+both part of the cleanup design. Then reproduce the prior live-provider
+regression conceptually by tracing how a factory used to select a live child.
+
+1. What does a verified input hash establish? It binds the exact approved
+   bytes sent to the parser. Verifying returned structure and testing known
+   page text are separate checks.
+2. Why measure task count per worker? A per-UID limit also counts unrelated
+   work, while the worker cgroup measures the entire unit and only that unit.
+3. Why keep the authoritative accounting path private? Later admission must
+   verify the same file, while reporting needs the accounting totals and run
+   identity.
+
+## Day 7M-3D launch ownership
+
+A caller timeout and a terminal launch disposition are separate events.
+A PID may be unresolved while the operating system starts the launcher,
+and the manager can still process a submitted operation after a client
+stops waiting. The per-user lease in `_pdf_worker_ownership.py` protects
+both cases. `pdf_worker.py` owns async reclamation and clears the record
+only after verification. `_pdf_input.py` reads and hashes approved input
+inside its trusted, terminable service.
+
+Debug exercise. Reproduce the gated late spawn in
+`test_l03_l09_l10_l13_late_spawn_stays_owned_until_reconciled` and explain
+why a missing unit observation cannot clear a pending startup. Run the
+target-host gate and explain the tradeoff between same-boot quarantine
+and availability after an owner crash.
+
+1. Why persist a unit identity before dispatch? A restart must be able to
+   recognize uncertainty even if the launcher never returned a PID.
+2. Why use a supervised input process? Cancelling a coroutine cannot
+   terminate a thread blocked in a host filesystem read. A process can be
+   signalled, and failure to confirm exit can be quarantined.
+3. Why compare collection and JUnit identities? A successful pytest exit
+   alone can coexist with skipped cases or a narrower suite selection.

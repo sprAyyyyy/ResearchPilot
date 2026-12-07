@@ -8,7 +8,9 @@ from pathlib import Path
 from time import monotonic
 
 from .documents import LocalPDFBinding, validate_paper_id
-from .full_text import MAX_PARSE_SECONDS, PDFError, PDFLimits, parse_local_pdf
+from .full_text import MAX_PARSE_SECONDS, PDFError, PDFLimits, ParsedPDF, parse_local_pdf
+from .local_work import local_work
+from .pdf_worker import parse_isolated_pdf
 from .retrieval import ChromaEvidenceStore
 
 MIXED_WORKFLOW = "day07m_academic_mixed_v1"
@@ -32,7 +34,7 @@ class AcademicLocalPDF:
         ):
             raise ValueError("Expected an academic binding and an approved local PDF path")
 
-    def import_into(self, store: ChromaEvidenceStore, deadline: float) -> tuple[int, int]:
+    def _authorize(self, store: ChromaEvidenceStore, deadline: float) -> PDFLimits:
         if (
             self.cloud_excerpt_approved is not True or not self.rights_evidence.strip()
             or not self.binding.access.permits_local_import or self.binding.access.redistribution != "permitted"
@@ -44,9 +46,23 @@ class AcademicLocalPDF:
         seconds = min(MAX_PARSE_SECONDS, deadline - monotonic())
         if seconds <= 0:
             raise PDFError("parse_timeout")
+        return PDFLimits(seconds=seconds)
+
+    def import_into(self, store: ChromaEvidenceStore, deadline: float) -> tuple[int, int]:
+        limits = self._authorize(store, deadline)
         pdf = parse_local_pdf(
-            self.directory, self.filename, PDFLimits(seconds=seconds), expected_sha256=self.binding.expected_pdf_sha256,
+            self.directory, self.filename, limits, expected_sha256=self.binding.expected_pdf_sha256,
         )
+        return self._ingest(store, pdf, deadline)
+
+    async def import_isolated_into(self, store: ChromaEvidenceStore, deadline: float) -> tuple[int, int]:
+        limits = await local_work(self._authorize, store, deadline)
+        pdf = await parse_isolated_pdf(
+            self.directory, self.filename, limits, expected_sha256=self.binding.expected_pdf_sha256, deadline=deadline,
+        )
+        return await local_work(self._ingest, store, pdf, deadline)
+
+    def _ingest(self, store: ChromaEvidenceStore, pdf: ParsedPDF, deadline: float) -> tuple[int, int]:
         if monotonic() >= deadline:
             raise PDFError("parse_timeout")
         chunks = store.ingest_full_text(self.binding, pdf)
@@ -60,6 +76,7 @@ class AcademicMixedEvidence:
     bindings: tuple[AcademicLocalPDF, ...]
     authorized: bool = False
     trusted_offline_fixtures: bool = False
+    isolated_fixture_worker: bool = False
 
     def __post_init__(self) -> None:
         if type(self.bindings) is not tuple or not 1 <= len(self.bindings) <= MAX_BINDINGS or any(

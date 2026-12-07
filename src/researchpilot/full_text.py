@@ -1,5 +1,6 @@
 """Offline PDF extraction and access provenance. No network acquisition."""
 
+import errno
 import hashlib
 import ipaddress
 import math
@@ -141,10 +142,20 @@ def _read_pdf(directory: Path, filename: str, limit: int) -> bytes:
     if not re.fullmatch(r"[^/\\\x00-\x1f]+\.pdf", filename, flags=re.IGNORECASE):
         raise PDFError("invalid_path")
     try:
-        if not directory.is_absolute() or directory.resolve(strict=True) != directory:
+        if not directory.is_absolute() or ".." in directory.parts:
             raise PDFError("invalid_directory")
-        root = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        root = os.open(directory.anchor, flags)
         try:
+            for component in directory.parts[1:]:
+                try:
+                    child = os.open(component, flags, dir_fd=root)
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise PDFError("invalid_directory") from None
+                    raise
+                os.close(root)
+                root = child
             fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
             with os.fdopen(fd, "rb") as handle:
                 info = os.fstat(handle.fileno())
@@ -207,9 +218,18 @@ def parse_local_pdf(
     """Parse one trusted-directory input. Reject the whole PDF on page/parse errors."""
     deadline = monotonic() + limits.seconds
     data = _read_pdf(directory, filename, limits.bytes)
+    digest = _pdf_identity(data, expected_sha256)
+    return _extract_pdf(data, digest, limits, deadline)
+
+
+def _pdf_identity(data: bytes, expected_sha256: str | None) -> str:
     digest = hashlib.sha256(data).hexdigest()
     if expected_sha256 is not None and digest != expected_sha256:
         raise PDFError("pdf_identity_mismatch")
+    return digest
+
+
+def _extract_pdf(data: bytes, digest: str, limits: PDFLimits, deadline: float) -> ParsedPDF:
     version = _command(_PDFTOTEXT, ["-v"], b"", deadline, 8192)
     version_match = re.search(r"^pdftotext version ([0-9][0-9.]+)$", version, re.MULTILINE)
     if version_match is None:

@@ -425,83 +425,11 @@ def academic_refresh_peer(monkeypatch, tmp_path, processes):
 
 def _start_academic_peer(monkeypatch, tmp_path, access, *, epoch_journal=None):
     marker = tmp_path / "requests"
-    script = tmp_path / "academic_peer.py"
-    script.write_text("""
-import asyncio
-import sys
-import sqlite3
-from contextlib import closing
-import httpx
-from pathlib import Path
-from functools import partial
-from researchpilot.academic_accounting import append_event
-from researchpilot.cache import PaperCache
-from researchpilot.openalex import OpenAlexProvider
-from researchpilot.mcp_integration.server import serve, serve_academic
-
-marker = Path(sys.argv[1])
-work = {"id": "https://openalex.org/W123", "title": "Mock academic metadata", "publication_year": 2024,
-        "is_retracted": False, "primary_location": {"landing_page_url": "https://example.org/?token=private"}}
-scenario = sys.argv[2]
-accounting = Path(sys.argv[3]) if len(sys.argv) > 3 else marker.with_suffix(".accounting")
-epoch_journal = Path(sys.argv[4]) if len(sys.argv) > 4 else None
-if scenario in ("abstract", "refresh") or scenario.startswith("review_"):
-    work["abstract_inverted_index"] = {"Academic": [0], "retrieval": [1]}
-
-def transport(request):
-    assert request.url.host == "api.openalex.org"
-    assert request.url.params["api_key"] == "mock-key"
-    if epoch_journal is not None:
-        with closing(sqlite3.connect(epoch_journal)) as db:
-            assert db.execute("SELECT reserved_usd,status FROM prospective_run").fetchall() == [
-                ("3.710592", "unresolved")
-            ]
-        assert accounting.read_text().splitlines()[-1].endswith(" started")
-    with marker.open("a") as log:
-        log.write(request.url.path + "\\n")
-    if request.url.path == "/rate-limit":
-        if scenario == "review_startup_auth":
-            return httpx.Response(401, text="raw private response")
-        remaining = 0 if scenario == "review_startup_quota" else 1
-        if scenario == "review_mid_quota" and marker.read_text().count("/rate-limit") == 2:
-            remaining = 0
-        return httpx.Response(200, json={"rate_limit": {"daily_budget_usd": 1, "prepaid_balance_usd": 0,
-                              "daily_remaining_usd": remaining, "endpoint_costs_usd": {"search": 0.001, "singleton": 0}}})
-    if request.url.path == "/works":
-        if scenario == "review_mid_auth" or (scenario == "review_auth_after_evidence" and "later" in request.url.params["search"]):
-            return httpx.Response(403, text="raw private response")
-        if scenario == "review_network":
-            raise httpx.ConnectError("raw private response", request=request)
-        return httpx.Response(200, json={"results": [work], "meta": {"count": 1}})
-    assert request.url.path == "/works/W123"
-    state = marker.with_suffix(".state")
-    if state.exists():
-        mode = state.read_text()
-        if mode == "network_failure":
-            raise httpx.ConnectError("mock upstream unavailable", request=request)
-        if mode == "retracted":
-            return httpx.Response(200, json=work | {"is_retracted": True})
-    return httpx.Response(200, json=work)
-
-async def main():
-    async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
-        cache = PaperCache(marker.with_suffix(".sqlite3"), 60)
-        provider = OpenAlexProvider(
-            http, api_key="mock-key", cache=cache, retries=0, refresh_singletons=sys.argv[2] == "refresh",
-            account_event=partial(append_event, accounting, durable=epoch_journal is not None),
-        )
-        if scenario.startswith("review_"):
-            await serve_academic(provider)
-        else:
-            await serve(provider, "academic")
-
-asyncio.run(main())
-""")
 
     @asynccontextmanager
     async def transport(mode, trace):
         assert mode == "academic"
-        server = StdioServerParameters(command=sys.executable, args=["-I", str(script), str(marker), access])
+        server = StdioServerParameters(command=sys.executable, args=["-I", "-m", adapter._FICTIONAL_MODULE, str(marker), access])
         try:
             async with stdio_client(server, errlog=subprocess.DEVNULL) as (reader, writer):
                 yield adapter._TracedReader(reader, trace), adapter._TracedWriter(writer, trace)
@@ -519,8 +447,7 @@ asyncio.run(main())
             accounting = args[args.index("--accounting") + 1]
             return StdioServerParameters(
                 command=command,
-                args=["-I", str(script), str(marker), access, accounting, str(epoch_journal)],
-                env=env,
+                args=["-I", "-m", adapter._FICTIONAL_MODULE, str(marker), access, accounting, str(epoch_journal)],
             )
 
         monkeypatch.setattr(adapter, "StdioServerParameters", mock_peer)
@@ -1236,7 +1163,9 @@ def _evidence_first_application(monkeypatch, tmp_path, incident=None, *, epoch_r
     any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
     reason="requires the full application profile",
 )
-@pytest.mark.parametrize("scenario", ["abstract", "method", "priority", "rejected", "stale"])
+@pytest.mark.parametrize(
+    "scenario", ["abstract", "method", "priority", "rejected", "stale", "live_provider", "input_failed", "cleanup_failed"],
+)
 def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective_incident, scenario):
     from contextlib import closing
     from hashlib import sha256
@@ -1259,14 +1188,17 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
         "method": "How does academic retrieval break score ties?",
         "priority": "Which original paper introduced academic retrieval?",
         "rejected": "How does academic retrieval break score ties?",
+        "live_provider": "What topic does the fictional research evaluate?",
         "stale": "How does academic retrieval break score ties?",
+        "input_failed": "How does academic retrieval break score ties?",
+        "cleanup_failed": "How does academic retrieval break score ties?",
     }[scenario]
     pages = pdf_bytes(("Academic retrieval is evaluated.", "Academic retrieval breaks score ties using an earlier checksum."))
     rights = FullTextAccess("authorized_local", usage="permitted", redistribution="permitted", license="CC0-1.0")
     _, revision, build_access, _ = prospective_incident
     template = build_access()
     observations = {}
-    for mixed in ((True,) if scenario in ("rejected", "stale") else (False, True)):
+    for mixed in ((True,) if scenario in ("rejected", "stale", "live_provider", "input_failed", "cleanup_failed") else (False, True)):
         root = tmp_path / ("mixed" if mixed else "abstract")
         root.mkdir(mode=0o700)
         journal = root / "epoch.sqlite3"
@@ -1287,17 +1219,51 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
             bindings = (*rejected, *bindings)
         config = AcademicMixedEvidence(
             bindings if mixed else bindings[:1], authorized=True, trusted_offline_fixtures=True,
+            isolated_fixture_worker=(
+                os.getenv("RESEARCHPILOT_TEST_ISOLATED_PDF") == "1" or scenario in ("input_failed", "cleanup_failed")
+            ),
         )
         approval = epoch.EpochApproval(
             "C", question, revision, True, True, epoch.pacific_today(), epoch.pacific_today(), epoch.pacific_today(),
             mixed_evidence_approved=True, mixed_binding_sha256=config.binding_sha256,
         )
+        accounting_path = output / "synthetic-private-accounting-sentinel.log"
         access = epoch.EpochAccess(
             template.settings, template.cache_dir, journal=journal, execution=approval,
             price=template.approval.price, quota_verified_on=template.approval.openalex_quota_verified_on,
-            billing=template.approval.billing, accounting_path=output / "academic-http.log",
+            billing=template.approval.billing, accounting_path=accounting_path,
         )
-        peer = _start_academic_peer(monkeypatch, root, "review_experimental", epoch_journal=journal)
+        if scenario == "live_provider":
+            monkeypatch.setenv("OPENALEX_API_KEY", "mock-key")
+            monkeypatch.setenv("OPENAI_API_KEY", "synthetic-model-key")
+
+            def unexpected_launch(*args, **kwargs):
+                pytest.fail("A live academic child would have been launched")
+
+            monkeypatch.setattr(adapter, "stdio_client", unexpected_launch)
+            service = ResearchService(
+                academic=access, academic_mixed=config,
+                academic_provider_factory=lambda: MCPAcademicProvider("academic", accounting_path=accounting_path),
+                embedding_factory=lambda _: FakeEmbedding(),
+                model_transport=httpx.MockTransport(lambda _: pytest.fail("Model HTTP must not run")),
+            )
+            with pytest.raises(AcademicUnavailable, match="parser_isolation_unverified"):
+                asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
+            assert not epoch.epoch_status(journal)["admissions"]
+            assert not accounting_path.exists()
+            return
+        peer = root / "requests"
+        monkeypatch.setenv("OPENALEX_API_KEY", "mock-key")
+        monkeypatch.setenv("OPENAI_API_KEY", "synthetic-model-key")
+        if scenario in ("input_failed", "cleanup_failed"):
+            from researchpilot import pdf_worker
+
+            async def acquire(*args):
+                if scenario == "cleanup_failed":
+                    raise pdf_worker.PDFContainmentError("worker_cleanup_unverified")
+                raise pdf_worker.PDFError("inaccessible_pdf")
+
+            monkeypatch.setattr(pdf_worker, "_acquire", acquire)
         searches = []
         stores = []
 
@@ -1356,7 +1322,9 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
             access.cache_dir = Path(genuine)
         service = ResearchService(
             academic=access, academic_mixed=config, store_factory=store_factory,
-            academic_provider_factory=lambda: MCPAcademicProvider("academic", accounting_path=access.accounting_path),
+            academic_provider_factory=lambda: MCPAcademicProvider.offline_fixture(
+                accounting_path=accounting_path, request_log=peer, epoch_journal=journal,
+            ),
             embedding_factory=MiniLMEmbedding if genuine else lambda _: FakeEmbedding(),
             model_transport=httpx.MockTransport(respond),
         )
@@ -1374,7 +1342,7 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
                 asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
             assert not epoch.epoch_status(journal)["admissions"]
             service._academic_mixed = config
-        if scenario == "stale":
+        if scenario in ("stale", "cleanup_failed"):
             from researchpilot.research_graph import AcademicEvidenceInvalid
 
             with pytest.raises(AcademicEvidenceInvalid):
@@ -1384,12 +1352,21 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
             return
         stored = asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
         live._publish_epoch_result(output, stored, access)
+        for name in ("run.json", "report.json", "report.md"):
+            artifact = (output / name).read_text()
+            assert str(accounting_path) not in artifact
+            assert "academic_accounting_path" not in artifact
         report = stored.run.report
         imports = [e.phase_detail["local_import"] for e in stored.run.trace if e.phase_detail and "local_import" in e.phase_detail]
         assert all(item["paper_id"] == "openalex:W123" for item in imports)
         assert all(e.paper_id == "openalex:W123" for e in report.evidence)
         assert searches and peer.read_text().splitlines()[0] == "/rate-limit"
+        assert any(event.method == "connect" and event.status == "ok" for event in stored.protocol_trace)
+        assert report.execution["academic_http_accounting"]["http_attempts"] == len(peer.read_text().splitlines())
         assert len(imports) == (2 if scenario == "rejected" else int(mixed and scenario != "abstract"))
+        if scenario == "input_failed":
+            assert [item["outcome"] for item in imports] == ["rejected"]
+            assert report.evidence and not any(item.pdf for item in report.evidence)
         if scenario == "rejected":
             assert all(item["outcome"] == "rejected" for item in imports)
             assert not any(e.pdf for e in report.evidence)
@@ -1397,6 +1374,9 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
         assert report.status == expected
         if expected == "partial":
             assert report.missing_subquestions and not report.findings
+        if scenario == "priority":
+            assert report.termination == "search_limit"
+            assert len(report.missing_subquestions) == 1
         if mixed and scenario in ("method", "priority"):
             assert any(e.pdf and e.pdf.physical_page == 2 and "checksum" in e.excerpt for e in report.evidence)
         assert report.usage.model_calls <= 12 and report.usage.tool_calls <= 12
@@ -1406,6 +1386,8 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
                 "revision": "c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
             }
         with closing(sqlite3.connect(journal)) as db:
+            preflight = json.loads(db.execute("SELECT preflight FROM prospective_run").fetchone()[0])
+            assert preflight["academic_accounting_path"] == str(accounting_path)
             assert not epoch._integrity_problem(db)
             assert db.execute("SELECT kind FROM epoch_evidence ORDER BY kind").fetchall() == [("http",), ("publication",)]
             assert db.execute("SELECT COUNT(*) FROM attempt_audit").fetchone() == (report.execution["provider_attempts"],)
@@ -1415,6 +1397,6 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
             "http": report.execution["academic_http_accounting"]["http_attempts"],
             "imports": len(imports), "evidence": len(report.evidence), "pages": sum(e.pdf is not None for e in report.evidence),
             "missing": list(report.missing_subquestions), "termination": report.termination,
-            "publication": True, "embedding": report.execution["embedding"]["model"],
+            "supported": len(report.findings), "publication": True, "embedding": report.execution["embedding"]["model"],
         }
     print(f"DAY07M2_COMPARISON {scenario} {json.dumps(observations, sort_keys=True)}")
