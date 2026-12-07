@@ -315,3 +315,17 @@ wire validation and final page ledger. The transient unit and PID namespace
 jointly reclaim descendants. The existing controlled fixture path stays
 available, and production PDF admission remains gated separately.
 [Architecture and evidence](demo/day-07m/PDF_WORKER_READINESS.md)
+
+### Day 7M-3D launch ownership and host acquisition
+
+One durable per-user lease fences dispatch for acquisition and parsing.
+The unresolved record survives application restart. Clearing it requires
+the owning task to verify terminal disposition, or a verified change of
+kernel boot identity when the owner is gone. A pending launcher remains
+owned after ordinary caller deadline expiry. Late-start and manager
+failures reject the extraction and stop evidence publication.
+
+The input acquisition service uses one bounded trusted process and the
+same deadline as the parser. It returns hash-bound bytes and sends no
+pathname to the parser. Target-host acceptance uses explicit collected
+and executed inventories and retains the existing production blocker.

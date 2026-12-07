@@ -1153,3 +1153,28 @@ remained partial with three unresolved objectives, and the isolated mixed
 arm completed with a page 2 citation. For the unsupported priority both arms
 were partial at the search limit with one unresolved objective and zero
 supported findings. Those runs used mock model and paper HTTP only.
+
+### Day 7M-3D lifecycle remediation
+
+The late-spawn finding reproduced on checkpoint B. The caller returned
+before the event-gated launcher completed, and no stop operation was
+recorded. The amended lifecycle preserves the per-user ownership lease and
+durable unit identity before dispatch. An exceptional unresolved operation
+blocks new acquisition and parser units and prevents publication.
+[Ownership, acquisition and acceptance](demo/day-07m/PDF_WORKER_READINESS.md#day-7m-3d-lifecycle-and-target-host-acceptance)
+
+The refresh investigation ran both singleton refresh variants together
+three times (2/2 each) and the complete Day 4 module in source order twice
+(47/47 each). Both variants use the same request-count assertion. The
+reported failure summary does not identify which parameter-free node
+failed or the exact order of the original 118-case selection. Each case
+uses its own temporary cache and fixture state file, and the mocked
+provider has zero HTTP retries. Singleton refresh bypasses the cache and
+the last repeated search is expected to hit the search cache. The
+existing assertions and refresh behavior were preserved. Intermittent
+failure remains unexplained.
+
+Lightweight verification exposed only the already installed lightweight
+dependency subset and passed 258 tests with 126 optional skips. No
+packages were installed. The explicit runtime backstop probe separately
+confirmed a real systemd runtime expiry.

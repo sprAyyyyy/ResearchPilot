@@ -81,3 +81,27 @@ regression conceptually by tracing how a factory used to select a live child.
 3. Why keep the authoritative accounting path private? Later admission must
    verify the same file, while reporting needs the accounting totals and run
    identity.
+
+## Day 7M-3D launch ownership
+
+A caller timeout and a terminal launch disposition are separate events.
+A PID may be unresolved while the operating system starts the launcher,
+and the manager can still process a submitted operation after a client
+stops waiting. The per-user lease in `_pdf_worker_ownership.py` protects
+both cases. `pdf_worker.py` owns async reclamation and clears the record
+only after verification. `_pdf_input.py` reads and hashes approved input
+inside its trusted, terminable service.
+
+Debug exercise. Reproduce the gated late spawn in
+`test_l03_l09_l10_l13_late_spawn_stays_owned_until_reconciled` and explain
+why a missing unit observation cannot clear a pending startup. Run the
+target-host gate and explain the tradeoff between same-boot quarantine
+and availability after an owner crash.
+
+1. Why persist a unit identity before dispatch? A restart must be able to
+   recognize uncertainty even if the launcher never returned a PID.
+2. Why use a supervised input process? Cancelling a coroutine cannot
+   terminate a thread blocked in a host filesystem read. A process can be
+   signalled, and failure to confirm exit can be quarantined.
+3. Why compare collection and JUnit identities? A successful pytest exit
+   alone can coexist with skipped cases or a narrower suite selection.

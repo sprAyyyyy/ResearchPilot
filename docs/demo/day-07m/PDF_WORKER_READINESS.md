@@ -126,3 +126,97 @@ fresh cgroup measurements, protocol validation, and the exact deployment
 image. Owner authorization, lawful document and excerpt rights, the exact
 production epoch and generation approval, and the separate scientific
 protocol remain required before a real run.
+
+## Day 7M-3D lifecycle and target-host acceptance
+
+The independent finding reproduced on checkpoint B with an event-gated
+spawn. The caller received `worker_cleanup_unverified` while creation was
+pending. After the test released the spawn, it completed and the manager
+observations contained only `show`. The probe simulated creation and did
+not observe a real process escape.
+
+### Ownership and acquisition
+
+Acquisition and parsing share one per-user admission lease. Each operation
+gets its own unique transient unit and takes an exclusive OS file lock.
+Before spawning, it writes and syncs the unit identity and kernel boot ID
+under the user's private application state directory
+`~/.local/state/researchpilot-pdf`. The record contains no input or document
+path. Deployment must preserve this state directory on trusted local ext4.
+The lock also applies between different application processes.
+
+An operation proceeds from recorded dispatch to pending launcher creation
+and then manager acknowledgment. An observed loaded unit with the unique
+name acknowledges the submission. A successful `systemd-run --wait` exit
+also establishes completion. An inactive or missing unit during pending
+creation does not authorize clearance. Failed units remain observable until
+the owner verifies their empty cgroup and job state and resets their
+failure state. The owner verifies no manager job, cgroup or runtime
+directory remains and reaps the launcher before removing its record.
+
+One strongly owned reclamation task keeps the lease when the ordinary
+deadline expires during spawn. The caller receives a containment error and
+the graph blocks publication. The task resumes cleanup if the launcher
+later resolves. Successful reconciliation clears admission for a fresh
+identity. If the manager stays inaccessible, cleanup cannot be proven, or
+application shutdown interrupts the owner, the record persists. A same-boot
+restart fails closed. A verified kernel boot change is the automatic
+recovery path for a record left after process shutdown or failed
+reconciliation. No same-boot operator override is provided. A fresh process
+was tested against a same-boot record. The changed-boot check was fault
+injected without rebooting the host.
+
+The trusted acquisition service reads the nominated path once, hashes
+those bytes and returns a bounded word of status plus the approved buffer.
+The path is sent only over its own pipe. The parser receives the buffer
+without the host path. The acquisition unit is limited to 64 MiB aggregate
+memory and address space, zero swap, one task and 32 descriptors. It never
+runs concurrently with a parser or another acquisition. The acquisition
+request is capped at 32 KiB and its result at the input limit plus 33 bytes.
+The host can hold two acquisition buffers during bounded conversion, in
+addition to fixed-size pipe buffering. The host rehashes the returned bytes
+and passes that same buffer to the parser. Acquisition, host verification,
+parser and ordinary cleanup use the same absolute deadline. The trusted
+input helper also sets an absolute watchdog and the manager applies its own
+runtime maximum. A disposable unit verified `Result=timeout` with no host
+stop before expiry. An operation stuck in uninterruptible kernel I/O can
+outlive a kill request and therefore keeps admission in the unresolved
+state. Tiny ownership metadata writes are synchronous on the trusted
+local state filesystem.
+
+### Mandatory acceptance command
+
+On the target host, use the existing locked full environment, a clean
+checkout, a working user manager and an offline network namespace.
+
+```bash
+unshare --map-current-user --net --keep-caps sh -ec '
+  ip link set lo up
+  exec .venv/bin/python eval/accept_pdf_worker.py --run-id deployment-fixture-01
+'
+```
+
+Pass `--uv /absolute/path/to/uv` if the existing executable is outside
+`PATH`. The command checks the existing locked environment without
+installing packages. It emits sanitized JSON and exits nonzero unless all
+required stages pass. It verifies sorted pytest node inventories from both
+collection and JUnit results, as well as failures and skips. The current
+inventories are 544 full, 30 explicit isolation, 18 generic lifecycle
+faults and eight controlled comparison cases. The comparison contains
+three matched pairs and the rejection, stale evidence and containment
+scenarios. The original hosted CI XML gate and frozen synthetic replay run
+as separate required stages. Intentional test inventory changes require
+updating the fingerprints after comparing the previous and new test IDs.
+
+The 524 original standard IDs and 28 original explicit isolation IDs were
+retained. The additions are 18 generic tests in
+`tests/test_pdf_worker_lifecycle.py`, the `input_failed` and `cleanup_failed`
+graph cases, and two explicit target-host probes for the acquisition
+watchdog and manager runtime backstop. The isolated candidate retains the
+existing resource policy and Manifest v3 evidence rules.
+
+The acceptance report is engineering evidence. Production activation
+remains blocked. Independent re-review should focus on launch
+acknowledgment, control-bus failures and same-boot recovery, the duration
+and persistence of the ownership lease, and the acquisition process
+boundary on the exact target host.
