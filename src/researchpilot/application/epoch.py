@@ -300,15 +300,17 @@ class EpochAccess(ExperimentAccess):
         ):
             raise AcademicUnavailable("academic_experiment_preflight_stale")
 
-    def _preflight_metadata(self) -> dict:
-        return super()._preflight_metadata() | {
+    def _public_preflight_metadata(self) -> dict:
+        return super()._public_preflight_metadata() | {
             "model_verified_on": self.execution.model_verified_on.isoformat(),
             "limits_verified_on": self.execution.limits_verified_on.isoformat(),
-            "academic_accounting_path": str(self.accounting_path),
             "development_exposed": self.execution.slot == "A2",
             **({"workflow": MIXED_WORKFLOW, "mixed_binding_sha256": self.execution.mixed_binding_sha256}
                if self.execution.mixed_evidence_approved is True else {}),
         }
+
+    def _private_preflight_metadata(self) -> dict:
+        return {"academic_accounting_path": str(self.accounting_path)}
 
     def finish_run(self, run_id: str, status: str, reason: str, *, locked: bool) -> None:
         self._owned(run_id)

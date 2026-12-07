@@ -26,6 +26,7 @@ from ..tools import SearchArguments
 from .contracts import APPROVED, GET, SEARCH, Mode, approved_tools, registry_for, validate_discovery, validate_papers
 
 _MODULE = "researchpilot.mcp_integration.server"
+_FICTIONAL_MODULE = "researchpilot.mcp_integration._fictional_academic_peer"
 _METHODS = frozenset({"server/discover", "initialize", "tools/list", "tools/call"})
 _quiet_sdk = ContextVar("quiet_researchpilot_mcp_sdk", default=False)
 
@@ -140,10 +141,23 @@ class _TracedReader:
         await self.stream.__aexit__(*exc)
 
 
+@dataclass(frozen=True, slots=True)
+class _FictionalAcademicStdio:
+    request_log: Path
+    epoch_journal: Path
+
+    def arguments(self, path: Path) -> list[str]:
+        return ["-I", "-m", _FICTIONAL_MODULE, str(self.request_log), "review_experimental",
+                str(path), str(self.epoch_journal)]
+
+
 @asynccontextmanager
-async def _transport(mode: Mode, trace: _Trace, accounting_path: Path | None = None):
+async def _transport(
+    mode: Mode, trace: _Trace, accounting_path: Path | None = None, *,
+    fictional: _FictionalAcademicStdio | None = None,
+):
     env = {}
-    if mode == "academic":
+    if mode == "academic" and fictional is None:
         env = {name: os.environ[name] for name in ACADEMIC_HTTP_ENV if name in os.environ}
         env["OPENALEX_API_KEY"] = os.environ.get("OPENALEX_API_KEY", "").strip()
     args = ["-I", "-m", _MODULE, "--mode", mode]
@@ -160,6 +174,8 @@ async def _transport(mode: Mode, trace: _Trace, accounting_path: Path | None = N
                 finally:
                     os.close(fd)
                 args.append("--durable-accounting")
+            if fictional is not None:
+                args = fictional.arguments(path)
             params = StdioServerParameters(command=sys.executable, args=args, env=env)
             try:
                 async with stdio_client(params, errlog=subprocess.DEVNULL) as (reader, writer):
@@ -195,6 +211,7 @@ class MCPAcademicProvider:
             raise ValueError("Invalid paper mode")
         if any(not math.isfinite(value) or not 0 < value <= 60 for value in (connect_timeout, request_timeout)):
             raise ValueError("MCP timeout must be positive and at most 60 seconds")
+        self._fictional: _FictionalAcademicStdio | None = None
         self._mode = mode
         self._accounting_path = accounting_path
         self._connect_timeout = connect_timeout
@@ -205,6 +222,20 @@ class MCPAcademicProvider:
         self._call_lock = asyncio.Lock()
         self.protocol_version: str | None = None
         self.capabilities: tuple[str, ...] = ()
+
+    @staticmethod
+    def offline_fixture(*, accounting_path: Path, request_log: Path, epoch_journal: Path) -> "MCPAcademicProvider":
+        """Construct the fixed fictional stdio peer with durable mock HTTP accounting."""
+        provider = MCPAcademicProvider("academic", accounting_path=accounting_path)
+        provider._fictional = _FictionalAcademicStdio(request_log, epoch_journal)
+        return provider
+
+    def uses_offline_fixture(self, accounting_path: Path, epoch_journal: Path) -> bool:
+        return (
+            type(self._fictional) is _FictionalAcademicStdio
+            and self._accounting_path == accounting_path
+            and self._fictional.epoch_journal == epoch_journal
+        )
 
     @property
     def mode(self) -> Mode:
@@ -222,7 +253,7 @@ class MCPAcademicProvider:
     async def connect(self) -> AsyncIterator["MCPAcademicProvider"]:
         if self._active:
             raise MCPClientError("already_connected")
-        if self.mode == "academic" and not os.environ.get("OPENALEX_API_KEY", "").strip():
+        if self.mode == "academic" and self._fictional is None and not os.environ.get("OPENALEX_API_KEY", "").strip():
             raise MCPClientError("academic_key_required")
         self._active = True
         self.protocol_version = None
@@ -231,11 +262,13 @@ class MCPAcademicProvider:
             if name.startswith("mcp.") and isinstance(logger, logging.Logger):
                 logger.addFilter(_safe_sdk_log)
         token = _quiet_sdk.set(True)
-        client = Client(
-            (_transport(self.mode, self._trace) if self._accounting_path is None
-             else _transport(self.mode, self._trace, self._accounting_path)),
-            cache=None, read_timeout_seconds=self._request_timeout,
-        )
+        if self._fictional is not None:
+            transport = _transport(self.mode, self._trace, self._accounting_path, fictional=self._fictional)
+        elif self._accounting_path is not None:
+            transport = _transport(self.mode, self._trace, self._accounting_path)
+        else:
+            transport = _transport(self.mode, self._trace)
+        client = Client(transport, cache=None, read_timeout_seconds=self._request_timeout)
         started = monotonic()
         stack = AsyncExitStack()
         try:
