@@ -1124,3 +1124,32 @@ Reproduce the comparison in the locked full profile with
 `pytest -q -s tests/test_day04.py -k controlled_academic_mixed` inside the
 isolated network namespace. See the [workflow and parser readiness record](demo/day-07m/ACADEMIC_MIXED_EVIDENCE.md).
 The CLI's real mixed-evidence run remains blocked before reservation.
+
+### Day 7M-3B reviewer handoff
+
+Based on merged PR #20 at `d519226017b026eb3fcda5d4ab76bfd56139dc37`.
+Checkpoint A is `5ad7918b391ff7326cd712a7a3771000aa094c06`. On the baseline,
+the live-provider regression reached the stdio launch hook and the export
+regression found the synthetic private accounting path in run JSON. The
+remediation binds the mixed-evidence provider to the fixed fictional child
+and keeps the path in the private journal preflight. Existing audit
+reconciliation, review and publication checks passed.
+
+The candidate uses the same PDF extraction and evidence contracts through
+the authorized fictional graph path. Reproduce the explicit same-launch
+checks, inspect the precise deployment prerequisites and verify the CLI
+readiness blocker before considering production authorization.
+[Readiness record and C01–C20 results](demo/day-07m/PDF_WORKER_READINESS.md)
+
+Offline results. Ruff and the original CI XML gate passed. The lightweight
+profile passed 240 tests with 126 skips. The full CPU profile passed 524 with
+zero skips, including actual Poppler. All 523 merged-baseline test IDs were
+retained, with one additional live-provider rejection case. The explicit
+WSL2 isolation suite passed 28 cases with zero skips.
+
+The matched fictional baseline and candidate both completed the sufficient
+abstract scenario. For the missing method detail the abstract-only arm
+remained partial with three unresolved objectives, and the isolated mixed
+arm completed with a page 2 citation. For the unsupported priority both arms
+were partial at the search limit with one unresolved objective and zero
+supported findings. Those runs used mock model and paper HTTP only.

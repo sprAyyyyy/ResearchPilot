@@ -25,6 +25,7 @@ from .local_work import local_work
 from .model_research import AssessmentRejected
 from .academic_evidence import AcademicLocalPDF, AcademicMixedEvidence
 from .offline_evidence import MAX_LOCAL_IMPORTS, LocalFixturePDF
+from .pdf_worker import PDFContainmentError
 from .openalex import SearchStrategy
 from .providers import ModelProvider, ModelResponseError, ModelTransportError
 from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
@@ -159,6 +160,7 @@ class _Context:
     search_positions: dict[str, SearchPosition] = field(default_factory=dict)
 
     local_fixtures: tuple[LocalFixturePDF | AcademicLocalPDF, ...] = ()
+    isolated_fixture_worker: bool = False
     local_attempts: set[tuple[str, str]] = field(default_factory=set)
 
     @property
@@ -967,9 +969,14 @@ async def evidence_gap(state: ResearchState, runtime: Runtime[_Context]):
             if isinstance(fixture, AcademicLocalPDF):
                 if not budget.take_tool():
                     return _stop(state, context, "evidence_gap", "tool_limit", started)
-                pages, chunks = await local_work(fixture.import_into, deps.store, budget.expires_at)
+                if context.isolated_fixture_worker:
+                    pages, chunks = await fixture.import_isolated_into(deps.store, budget.expires_at)
+                else:
+                    pages, chunks = await local_work(fixture.import_into, deps.store, budget.expires_at)
             else:
                 pages, chunks = await local_work(fixture.import_into, deps.store)
+        except PDFContainmentError:
+            raise AcademicEvidenceInvalid("academic_pdf_worker_cleanup_unverified") from None
         except (OSError, ValueError):
             detail["local_import"] = {"paper_id": binding.paper_id, "outcome": "rejected", "attempts": len(context.local_attempts)}
         except Exception:
@@ -1222,7 +1229,10 @@ async def run_research(
         raise ValueError("The graph requires the host model's paper and local evidence registry")
     started = monotonic()
     budget = RunBudget.start(settings)
-    context = _Context(dependencies, budget, local_fixtures=local_inputs)
+    context = _Context(
+        dependencies, budget, local_fixtures=local_inputs,
+        isolated_fixture_worker=_academic_mixed is not None and _academic_mixed.isolated_fixture_worker is True,
+    )
     state: ResearchState = {
         "request": request, "plan": (), "messages": (), "proposals": (), "pending": (),
         "observations": (), "search_history": (), "candidates": (), "selected": (), "evidence": (), "source_issues": (),

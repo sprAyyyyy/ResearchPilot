@@ -300,3 +300,18 @@ imports to the explicit v2 academic mixed workflow. Preserve the default
 execution policies and require independent review of PDF isolation and actual
 document rights before real use.
 [Workflow and boundaries](demo/day-07m/ACADEMIC_MIXED_EVIDENCE.md)
+
+### Day 7M-3B parser and audit boundaries
+
+The mixed-evidence fixture service checks the constructed provider's fixed
+fictional stdio transport and its binding to the authorized accounting and
+journal paths before admission. Epoch reservation constructs shareable
+preflight metadata and stores private audit extensions only in the
+authoritative preflight row.
+
+The Linux candidate uses a transient user-systemd cgroup with a private
+util-linux namespace launch. The trusted host owns the input identity,
+wire validation and final page ledger. The transient unit and PID namespace
+jointly reclaim descendants. The existing controlled fixture path stays
+available, and production PDF admission remains gated separately.
+[Architecture and evidence](demo/day-07m/PDF_WORKER_READINESS.md)

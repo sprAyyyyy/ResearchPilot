@@ -1215,6 +1215,7 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
             bindings = (*rejected, *bindings)
         config = AcademicMixedEvidence(
             bindings if mixed else bindings[:1], authorized=True, trusted_offline_fixtures=True,
+            isolated_fixture_worker=os.getenv("RESEARCHPILOT_TEST_ISOLATED_PDF") == "1",
         )
         approval = epoch.EpochApproval(
             "C", question, revision, True, True, epoch.pacific_today(), epoch.pacific_today(), epoch.pacific_today(),
