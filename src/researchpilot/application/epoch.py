@@ -7,6 +7,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from stat import S_IMODE
 from tempfile import TemporaryDirectory
@@ -74,6 +75,22 @@ def provision_epoch(journal: Path, revision: str, *, approved: bool = False) -> 
                 db.execute("INSERT INTO prospective_grant VALUES (1, ?, ?, ?)", (revision, _terms(), VERSION))
                 _create_run_schema(db, first_slot="A2")
                 AcademicAccess._attempt_schema(db)
+                db.execute("""
+                    CREATE TABLE epoch_evidence (
+                        run_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('http','publication','review')),
+                        evidence TEXT NOT NULL, PRIMARY KEY(run_id, kind)
+                    )
+                """)
+                db.execute("""
+                    CREATE TRIGGER epoch_evidence_no_replace BEFORE INSERT ON epoch_evidence
+                    WHEN EXISTS (SELECT 1 FROM epoch_evidence WHERE run_id=NEW.run_id AND kind=NEW.kind)
+                    BEGIN SELECT RAISE(ABORT, 'epoch evidence already recorded'); END
+                """)
+                for operation in ("UPDATE", "DELETE"):
+                    db.execute(f"""
+                        CREATE TRIGGER epoch_evidence_no_{operation} BEFORE {operation} ON epoch_evidence
+                        BEGIN SELECT RAISE(ABORT, 'immutable epoch evidence'); END
+                    """)
                 for table in ("attempt_audit", "prospective_identity"):
                     db.execute(f"""
                         CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table}
@@ -114,14 +131,47 @@ def bind_epoch_blind(journal: Path, revision: str, question: str, *, approved: b
     _bind_blind(journal, revision, question, _read_grant)
 
 
-def _http_resolved(path: Path) -> bool:
-    accounting = read_accounting(path)
-    return accounting["status"] == "recorded" and not any(
-        accounting.get(key) for key in ("unresolved", "cancelled", "failed")
-    )
+def _http_binding(path: Path) -> dict | None:
+    accounting = read_accounting(path, bind_file=True)
+    if (
+        accounting["status"] != "recorded" or any(accounting.get(key) for key in ("unresolved", "cancelled", "failed"))
+        or not accounting["requests"] or accounting["requests"][0] != {
+            "ordinal": 1, "dispatch": 0, "kind": "quota", "outcome": "response",
+        }
+    ):
+        return None
+    digest, size, device, inode, changed_ns = accounting["file"]
+    return {
+        "sha256": digest, "bytes": size, "requests": accounting["http_attempts"],
+        "device": device, "inode": inode, "changed_ns": changed_ns,
+    }
 
 
-def _needs_review(db: sqlite3.Connection) -> bool:
+def _report_binding(directory: Path, run_id: str, status: str, *, sync: bool = False) -> dict:
+    contents = {}
+    for name in ("run.json", "report.json", "report.md"):
+        path = directory / name
+        with path.open("rb") as handle:
+            data = handle.read()
+            if not data or path.is_symlink():
+                raise ValueError
+            if sync:
+                os.fsync(handle.fileno())
+        contents[name] = data
+    run = json.loads(contents["run.json"])
+    report = json.loads(contents["report.json"])
+    if run["run_id"] != run_id or run["report"] != report or report["status"] != status:
+        raise ValueError
+    if sync:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return {name: {"sha256": sha256(data).hexdigest(), "bytes": len(data)} for name, data in contents.items()}
+
+
+def _integrity_problem(db: sqlite3.Connection) -> bool:
     if _review_required(db):
         return True
     if db.execute("""
@@ -133,12 +183,63 @@ def _needs_review(db: sqlite3.Connection) -> bool:
     """).fetchone():
         return True
     try:
-        return any(
-            not _http_resolved(Path(json.loads(preflight)["academic_accounting_path"]))
-            for (preflight,) in db.execute("SELECT preflight FROM prospective_run")
-        )
-    except (KeyError, TypeError, ValueError):
+        for run_id, status, preflight, http, publication in db.execute("""
+            SELECT r.run_id, r.status, r.preflight, h.evidence, p.evidence
+            FROM prospective_run AS r
+            LEFT JOIN epoch_evidence AS h ON h.run_id=r.run_id AND h.kind='http'
+            LEFT JOIN epoch_evidence AS p ON p.run_id=r.run_id AND p.kind='publication'
+        """):
+            path = Path(json.loads(preflight)["academic_accounting_path"])
+            binding = _http_binding(path)
+            if binding is None or json.loads(http) != binding:
+                return True
+            if json.loads(publication) != _report_binding(path.parent, run_id, status):
+                return True
+    except (OSError, KeyError, TypeError, ValueError):
         return True
+    return False
+
+
+def _needs_review(db: sqlite3.Connection) -> bool:
+    return _integrity_problem(db) or db.execute("""
+        SELECT 1 FROM prospective_run AS r WHERE NOT EXISTS (
+            SELECT 1 FROM epoch_evidence WHERE run_id=r.run_id AND kind='review'
+        )
+    """).fetchone() is not None
+
+
+@dataclass(frozen=True, slots=True)
+class EpochReview:
+    run_id: str
+    reviewer: str
+    reconciliation: str
+    uncertainty: str
+    decision: str
+
+
+def record_epoch_review(journal: Path, revision: str, review: EpochReview, *, owner_approved: bool = False) -> None:
+    if (
+        owner_approved is not True or review.decision != "continue"
+        or review.reconciliation not in ("reconciled", "unavailable_owner_accepted")
+        or not all(isinstance(value, str) and 0 < len(value.strip()) <= 1000
+                   for value in (review.run_id, review.reviewer, review.uncertainty))
+    ):
+        raise AcademicUnavailable("academic_epoch_review_approval_required")
+    with _journal(journal, write=True) as db:
+        if _read_grant(db) != revision:
+            raise AcademicUnavailable("academic_experiment_revision_mismatch")
+        if _integrity_problem(db) or db.execute(
+            "SELECT 1 FROM prospective_run WHERE run_id=? AND status IN ('complete','partial','failed')",
+            (review.run_id,),
+        ).fetchone() is None:
+            raise AcademicUnavailable("academic_epoch_integrity_review_required")
+        db.execute("INSERT INTO epoch_evidence VALUES (?, 'review', ?)", (
+            review.run_id, json.dumps({
+                "reviewer": review.reviewer, "reconciliation": review.reconciliation,
+                "uncertainty": review.uncertainty, "decision": review.decision,
+                "owner_approved": True, "recorded_on": pacific_today().isoformat(),
+            }, sort_keys=True),
+        ))
 
 
 def epoch_status(journal: Path) -> dict:
@@ -186,6 +287,31 @@ class EpochAccess(ExperimentAccess):
 
     def finish_run(self, run_id: str, status: str, reason: str, *, locked: bool) -> None:
         self._owned(run_id)
-        if not _http_resolved(self.accounting_path):
+        binding = _http_binding(self.accounting_path)
+        if binding is None:
             reason, locked = "academic_http_audit_review_required", True
-        super().finish_run(run_id, status, reason, locked=locked)
+        with _journal(self.journal, write=True) as db:
+            changed = db.execute("""
+                UPDATE prospective_run SET status=?, reason=?, locked=MAX(locked, ?)
+                WHERE run_id=? AND status='unresolved'
+            """, (status, reason, int(locked), run_id))
+            if changed.rowcount != 1:
+                raise AcademicUnavailable("academic_epoch_run_not_pending")
+            if binding is not None:
+                db.execute("INSERT INTO epoch_evidence VALUES (?, 'http', ?)", (
+                    run_id, json.dumps(binding, sort_keys=True),
+                ))
+
+    def record_publication(self, run_id: str) -> None:
+        self._owned(run_id)
+        with _journal(self.journal, write=True) as db:
+            row = db.execute("SELECT status FROM prospective_run WHERE run_id=?", (run_id,)).fetchone()
+            if row is None or row[0] == "unresolved":
+                raise AcademicUnavailable("academic_epoch_publication_unresolved")
+            try:
+                binding = _report_binding(self.accounting_path.parent, run_id, row[0], sync=True)
+            except (OSError, KeyError, TypeError, ValueError):
+                raise AcademicUnavailable("academic_epoch_publication_unresolved") from None
+            db.execute("INSERT INTO epoch_evidence VALUES (?, 'publication', ?)", (
+                run_id, json.dumps(binding, sort_keys=True),
+            ))

@@ -90,13 +90,29 @@ anti-replay evidence.
    reported usage and outcome. The MCP child appends and synchronizes
    credential-free OpenAlex attempt start and outcome lines in the
    private `academic-http.log` in the run output directory. It retains
-   the existing 49-request limit and zero HTTP retries. An incomplete
-   reservation or audit survives process interruption.
-5. **Reserved → terminal or review required.** Terminal results retain all
-   reservations. A locked run, unresolved attempt or missing, failed or
-   incomplete academic audit blocks new admissions. `--epoch-status`
-   shows the gap, estimates, slot status and review flag. There is no
-   automatic retry, fallback or automatic reconciliation.
+   the existing 49-request limit and zero HTTP retries. At terminal outcome,
+   the journal binds the exact log SHA-256, byte length, attempt count and
+   file identity to the run ID in the same transaction. Each later admission
+   verifies that binding against the retained log. Local integrity checks
+   assume the operator retains the private journal and report directory.
+   An incomplete reservation or audit survives process interruption.
+5. **Reserved → terminal → published.** The terminal result and reservation
+   remain in the journal. The CLI writes the required run JSON, report JSON
+   and Markdown, synchronizes the files and directory, and records their
+   digests against the run ID. Absence of this immutable record constitutes
+   unresolved publication, including after a crash or write failure. A
+   missing or changed report blocks later admission.
+6. **Published → review disposition.** Before admitting another slot, record
+   independent reviewer provenance and owner authorization for continuing.
+   `--record-epoch-review PRIVATE_JSON` requires the same approved clean
+   revision and `RESEARCHPILOT_EPOCH_REVIEW_APPROVED=true`. The private
+   JSON supplies `run_id`, `reviewer`, `reconciliation`, `uncertainty`
+   and `decision`. A continuation uses `decision: continue` and reports
+   either `reconciled` or `unavailable_owner_accepted` with the actual
+   remaining uncertainty. A failed or inconclusive scientific result
+   may qualify. Fatal errors, unresolved attempts, invalid evidence and
+   incomplete publication still block continuation. Review cannot reopen a
+   consumed slot. `--epoch-status` reports whether review is required.
 
 The reviewed run uses `gpt-5.4-mini-2026-03-17` through Chat Completions
 at the default tier with at most 12 model attempts, 12 logical tool

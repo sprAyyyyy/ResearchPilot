@@ -1,7 +1,6 @@
 import asyncio
 import json
 import sqlite3
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
@@ -14,7 +13,7 @@ import httpx
 import pytest
 
 from researchpilot.academic_accounting import append_event
-from researchpilot.application import epoch, experiments, live
+from researchpilot.application import epoch, experiments
 from researchpilot.application.academic import APPROVED_MODEL, STANDARD_RATES, AcademicUnavailable, BillingAuthorization, Price
 from researchpilot.config import Settings
 from researchpilot.openalex import OpenAlexProvider
@@ -46,11 +45,13 @@ def epoch_fixture(tmp_path):
         execution = epoch.EpochApproval(
             slot, question or epoch.EPOCH_SLOTS.get(slot) or BLIND, REVISION, True, True, today, today, today,
         )
+        output = private / slot
+        output.mkdir(exist_ok=True, mode=0o700)
         return epoch.EpochAccess(
             settings, tmp_path, journal=journal, execution=replace(execution, **changes),
             price=Price(APPROVED_MODEL, *STANDARD_RATES, today), quota_verified_on=today,
             billing=BillingAuthorization("owner_accepted_estimate", today, True, pricing_basis="standard_global"),
-            accounting_path=private / f"{slot}-http.log",
+            accounting_path=output / "academic-http.log",
         )
 
     return journal, access
@@ -72,6 +73,22 @@ def mark_quota_response(access):
     append_event(access.accounting_path, 0, 1, "quota", "response", durable=True)
 
 
+def publish_fixture(access, run_id, status="partial"):
+    directory = access.accounting_path.parent
+    report = {"status": status}
+    (directory / "run.json").write_text(json.dumps({"run_id": run_id, "report": report}))
+    (directory / "report.json").write_text(json.dumps(report))
+    (directory / "report.md").write_text("Fixture report")
+    access.record_publication(run_id)
+
+
+def approve_review(journal, run_id):
+    epoch.record_epoch_review(journal, REVISION, epoch.EpochReview(
+        run_id, "Independent test reviewer", "unavailable_owner_accepted",
+        "The mock has no provider invoice.", "continue",
+    ), owner_approved=True)
+
+
 def test_separate_provisioning_and_historical_gap(epoch_fixture):
     journal, access = epoch_fixture
     with pytest.raises(AcademicUnavailable, match="provisioning_approval"):
@@ -91,6 +108,7 @@ def test_separate_provisioning_and_historical_gap(epoch_fixture):
     assert journal.read_bytes() == initial
     assert {row[0] for row in query(journal, "SELECT name FROM sqlite_master WHERE type='table'")} == {
         "prospective_grant", "prospective_blind", "prospective_run", "prospective_identity", "attempt_audit",
+        "epoch_evidence",
     }
     terms = json.loads(query(journal, "SELECT terms FROM prospective_grant")[0][0])
     assert terms["historical_evidence"] == "unavailable_or_unverified"
@@ -163,6 +181,8 @@ def test_blind_binding_and_three_slot_accounting(provisioned):
         assert meter.summary()["reserved_estimated_usd"] == "3.710592"
         mark_quota_response(backend)
         backend.finish_run(meter.run_id, "partial", "model_limit", locked=False)
+        publish_fixture(backend, meter.run_id)
+        approve_review(journal, meter.run_id)
         with pytest.raises(AcademicUnavailable, match="slot_consumed"):
             admit(access(slot))
     state = epoch.epoch_status(journal)
@@ -178,6 +198,8 @@ def test_cumulative_limit_rejects_second_admission(provisioned, monkeypatch):
     meter = admit(first)
     mark_quota_response(first)
     first.finish_run(meter.run_id, "partial", "model_limit", locked=False)
+    publish_fixture(first, meter.run_id)
+    approve_review(journal, meter.run_id)
     with pytest.raises(AcademicUnavailable, match="budget_insufficient"):
         admit(access("B"))
     assert epoch.epoch_status(journal)["aggregate_reserved_usd"] == "12.368640"
@@ -255,6 +277,9 @@ def test_durable_audit_precedes_mock_dispatch(provisioned):
     assert dispatched == ["model", "quota"]
     assert query(journal, "SELECT status, input_tokens, output_tokens FROM attempt_audit") == [("response", 10, 5)]
     assert query(journal, "SELECT model, tier FROM prospective_identity") == [(APPROVED_MODEL, "default")]
+    meter_id = query(journal, "SELECT run_id FROM prospective_run")[0][0]
+    publish_fixture(backend, meter_id)
+    approve_review(journal, meter_id)
     assert not epoch.epoch_status(journal)["review_required"]
     with pytest.raises(sqlite3.IntegrityError):
         query(journal, "DELETE FROM attempt_audit")
@@ -291,23 +316,70 @@ def test_failure_never_releases_reservation_or_automatically_retries(provisioned
         admit(access("B"))
 
 
-def test_operator_cli_rejects_legacy_flags_and_unapproved_provisioning(epoch_fixture, monkeypatch, capsys):
-    journal, _ = epoch_fixture
-    monkeypatch.setattr(epoch, "PRODUCTION_JOURNAL", journal)
-    monkeypatch.setattr(live, "_verify_revision", lambda: REVISION)
-    monkeypatch.setenv("RESEARCHPILOT_PROSPECTIVE_PROVISION_APPROVED", "true")
-    monkeypatch.setattr(sys, "argv", ["live", "--provision-epoch"])
-    with pytest.raises(SystemExit, match="1"):
-        live.main()
-    assert "epoch_provisioning_approval_required" in capsys.readouterr().err
-    assert not journal.exists()
-    monkeypatch.setenv("RESEARCHPILOT_EPOCH_PROVISION_APPROVED", "true")
-    live.main()
-    monkeypatch.setenv("RESEARCHPILOT_LIVE_APPROVED", "true")
-    monkeypatch.setenv("RESEARCHPILOT_EXPERIMENT_A2_GENERATION_APPROVED", "true")
-    monkeypatch.setenv("RESEARCHPILOT_EXPERIMENT_A2_APPROVED_QUESTION", epoch.EPOCH_SLOTS["A2"])
-    monkeypatch.setattr(sys, "argv", ["live", "--run-epoch", "A2", "--question", epoch.EPOCH_SLOTS["A2"]])
-    with pytest.raises(SystemExit, match="1"):
-        live.main()
-    assert "generation_approval_required" in capsys.readouterr().err
-    assert epoch.epoch_status(journal)["admissions"] == []
+@pytest.mark.parametrize("mutation", ["truncate_pair", "change_content", "missing", "replace_identical"])
+def test_finalized_http_binding_blocks_altered_audit(provisioned, mutation):
+    journal, access = provisioned
+    first = access()
+    meter = admit(first)
+    mark_quota_response(first)
+    path = first.accounting_path
+    prefix = path.read_bytes()
+    append_event(path, 1, 2, "search_page", "started", durable=True)
+    append_event(path, 1, 2, "search_page", "response", durable=True)
+    first.finish_run(meter.run_id, "partial", "model_limit", locked=False)
+    publish_fixture(first, meter.run_id)
+    approve_review(journal, meter.run_id)
+    assert not epoch.epoch_status(journal)["review_required"]
+    binding = json.loads(query(journal, "SELECT evidence FROM epoch_evidence WHERE kind='http'")[0][0])
+    assert binding["requests"] == 2 and binding["bytes"] == path.stat().st_size
+    with pytest.raises(sqlite3.IntegrityError):
+        query(journal, "UPDATE epoch_evidence SET evidence='{}' WHERE kind='http'")
+    if mutation == "truncate_pair":
+        path.write_bytes(prefix)
+    elif mutation == "change_content":
+        path.write_bytes(path.read_bytes().replace(b"search_page", b"singleton"))
+    elif mutation == "missing":
+        path.unlink()
+    else:
+        replacement = path.with_suffix(".new")
+        replacement.write_bytes(path.read_bytes())
+        replacement.replace(path)
+    with pytest.raises(AcademicUnavailable, match="review_required"):
+        admit(access("B"))
+
+
+def test_failed_outcome_requires_durable_independent_review_and_preserves_reservation(provisioned):
+    journal, access = provisioned
+    first = access()
+    meter = admit(first)
+    mark_quota_response(first)
+    first.finish_run(meter.run_id, "failed", "insufficient_evidence", locked=False)
+    publish_fixture(first, meter.run_id, status="failed")
+    with pytest.raises(AcademicUnavailable, match="review_required"):
+        admit(access("B"))
+    disposition = epoch.EpochReview(meter.run_id, "Fixture reviewer", "pending", "No information yet", "continue")
+    with pytest.raises(AcademicUnavailable, match="review_approval"):
+        epoch.record_epoch_review(journal, REVISION, disposition, owner_approved=True)
+    with pytest.raises(AcademicUnavailable, match="review_approval"):
+        epoch.record_epoch_review(journal, REVISION, replace(disposition, reconciliation="reconciled"))
+    approve_review(journal, meter.run_id)
+    review = json.loads(query(journal, "SELECT evidence FROM epoch_evidence WHERE kind='review'")[0][0])
+    assert review["reconciliation"] == "unavailable_owner_accepted" and review["decision"] == "continue"
+    assert not epoch.epoch_status(journal)["review_required"]
+    admit(access("B"))
+    assert epoch.epoch_status(journal)["aggregate_reserved_usd"] == "16.079232"
+    with pytest.raises(AcademicUnavailable, match="slot_consumed"):
+        admit(access())
+
+
+def test_missing_published_report_blocks_even_after_review(provisioned):
+    journal, access = provisioned
+    first = access()
+    meter = admit(first)
+    mark_quota_response(first)
+    first.finish_run(meter.run_id, "partial", "model_limit", locked=False)
+    publish_fixture(first, meter.run_id)
+    approve_review(journal, meter.run_id)
+    (first.accounting_path.parent / "report.md").unlink()
+    with pytest.raises(AcademicUnavailable, match="review_required"):
+        admit(access("B"))

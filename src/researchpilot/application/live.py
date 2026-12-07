@@ -17,7 +17,9 @@ from .academic import (
     APPROVED_MODEL, EXPERIMENTAL_RUN_LIMIT, EXPERIMENTAL_TOTAL_LIMIT, QUESTIONS, STANDARD_RATES,
     AcademicAccess, AcademicUnavailable, BillingAuthorization, LiveApproval, Price,
 )
-from .epoch import EpochAccess, EpochApproval, bind_epoch_blind, epoch_status, provision_epoch
+from .epoch import (
+    EpochAccess, EpochApproval, EpochReview, bind_epoch_blind, epoch_status, provision_epoch, record_epoch_review,
+)
 from .experiments import ExperimentAccess, ExperimentApproval, bind_blind, provision, status
 from .export import markdown
 from .recovery import ORIGINAL_JOURNAL, Run1RecoveryAccess
@@ -181,7 +183,10 @@ def _run_experiment(args, journal: Path, revision: str, *, slot: str, epoch: boo
         result = asyncio.run(ResearchService(academic=access, **service_options).research(
             request, "academic", operator_run=True,
         ))
-        _export_result(args.output, result)
+        if epoch:
+            _publish_epoch_result(args.output, result, access)
+        else:
+            _export_result(args.output, result)
     except (Exception, KeyboardInterrupt) as exc:
         try:
             (args.output / "failure.json").write_text(json.dumps({
@@ -221,11 +226,21 @@ def _epoch(args) -> None:
         print(json.dumps(epoch_status(journal), indent=2))
         return
     revision = _verify_revision()
+    if args.record_epoch_review is not None:
+        review = EpochReview(**json.loads(args.record_epoch_review.read_text(encoding="utf-8")))
+        record_epoch_review(journal, revision, review,
+                            owner_approved=os.environ.get("RESEARCHPILOT_EPOCH_REVIEW_APPROVED") == "true")
+        return
     if args.bind_epoch_blind_question is not None:
         bind_epoch_blind(journal, revision, args.bind_epoch_blind_question,
                          approved=os.environ.get("RESEARCHPILOT_EPOCH_BLIND_BINDING_APPROVED") == "true")
         return
     _run_experiment(args, journal, revision, slot=args.run_epoch, epoch=True)
+
+
+def _publish_epoch_result(output: Path, result: StoredRun, access: EpochAccess) -> None:
+    _export_result(output, result)
+    access.record_publication(result.run_id)
 
 
 def _export_result(output: Path, result: StoredRun) -> None:
@@ -245,6 +260,7 @@ def main() -> None:
     action.add_argument("--run-experiment", choices=("A", "B", "C"))
     action.add_argument("--provision-epoch", action="store_true")
     action.add_argument("--epoch-status", action="store_true")
+    action.add_argument("--record-epoch-review", type=Path)
     action.add_argument("--bind-epoch-blind-question")
     action.add_argument("--run-epoch", choices=("A2", "B", "C"))
     parser.add_argument("--question")
@@ -253,7 +269,10 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
-        if args.provision_epoch or args.epoch_status or args.bind_epoch_blind_question is not None or args.run_epoch:
+        if (
+            args.provision_epoch or args.epoch_status or args.record_epoch_review is not None
+            or args.bind_epoch_blind_question is not None or args.run_epoch
+        ):
             _epoch(args)
             return
         journal = Path(os.environ["RESEARCHPILOT_LIVE_JOURNAL"])
@@ -322,7 +341,7 @@ def main() -> None:
             parser.exit(1, f"Research outcome: {result.run.report.status}\n")
     except AcademicUnavailable as exc:
         parser.exit(1, f"Academic execution unavailable: {exc}\n")
-    except (KeyError, OSError, ValueError):
+    except (KeyError, OSError, TypeError, ValueError):
         parser.exit(1, "Invalid operator configuration or artifact path\n")
 
 

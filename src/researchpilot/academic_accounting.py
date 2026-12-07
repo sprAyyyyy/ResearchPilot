@@ -1,7 +1,8 @@
 """Bounded, credential-free accounting shared with the owned MCP child."""
 
 from contextvars import ContextVar
-from os import fsync
+from hashlib import sha256
+from os import fstat, fsync
 from pathlib import Path
 
 ACADEMIC_HTTP_LIMIT = 49
@@ -19,12 +20,19 @@ def append_event(path: Path, dispatch: int, ordinal: int, kind: str, outcome: st
             fsync(handle.fileno())
 
 
-def read_accounting(path: Path) -> dict:
+def read_accounting(path: Path, *, bind_file: bool = False) -> dict:
     requests = {}
     cache_hits = []
     try:
         with path.open("rb") as handle:
+            info = fstat(handle.fileno()) if bind_file else None
             raw = handle.read(_MAX_LOG_BYTES + 1)
+            if info is not None and any(
+                (item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns, item.st_ctime_ns)
+                != (info.st_dev, info.st_ino, len(raw), info.st_mtime_ns, info.st_ctime_ns)
+                for item in (fstat(handle.fileno()), path.lstat())
+            ):
+                raise ValueError
         if len(raw) > _MAX_LOG_BYTES or (raw and not raw.endswith(b"\n")):
             raise ValueError
         for line in raw.decode("ascii").splitlines():
@@ -48,6 +56,8 @@ def read_accounting(path: Path) -> dict:
     return {
         "status": "recorded" if raw else "no_events_recorded",
         "http_attempts": len(requests),
+        **({"file": [sha256(raw).hexdigest(), len(raw), info.st_dev, info.st_ino, info.st_ctime_ns]}
+           if info is not None else {}),
         **{kind: sum(row[1] == kind for row in requests.values()) for kind in REQUEST_KINDS},
         **{outcome: sum(row[2] == outcome for row in requests.values()) for outcome in OUTCOMES},
         "cache_hits": len(cache_hits),
