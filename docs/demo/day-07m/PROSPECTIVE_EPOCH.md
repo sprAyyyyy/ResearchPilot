@@ -157,3 +157,71 @@ historical attempt rows.
   restricted, no-egress parser worker before opening untrusted PDFs.
   Preserve the [scientific protocol](../day-07e/SCIENTIFIC_VALIDATION_PROTOCOL.md)
   and [Day 7K acquisition prerequisites](../day-07k/ACQUISITION_PREFLIGHT_PROTOCOL.md).
+
+### Day 7M-5A abstract-only execution proposal
+
+The merged PR #21 baseline supports the existing v2 abstract-only operator
+workflow. The experimental CLI now verifies the durable report and HTTP audit
+against the same integrity gate used for continuation before reporting the
+stored scientific status. An intact complete result can succeed while
+independent review is pending. An intact partial result remains published and
+returns the existing nonzero partial outcome. Publication corruption blocks
+success and continuation. The reservation and private attempt and HTTP
+accounting remain authoritative.
+
+The paused branch `day/07m-production-mixed-evidence` is preserved at
+`576fb1dc30711aba21139aef926c7a5c262a56df`. Its publication semantics still
+require an owner decision, including the authority of a post-commit
+completion receipt and the distinction between private verification and
+later delivery. Production mixed-evidence development is **PAUSED** and
+production PDF readiness is **BLOCKED**. The abstract-only route uses
+neither PDF parsing nor private document ingestion. Its authorization
+does not depend on resolving the paused publication design.
+
+The existing scientific protocol permits abstract-only exploratory runs
+with frozen scope and independent claim-level review. A2 remains
+development-exposed and outside held-out metrics. Its origin claim requires
+direct priority evidence. An abstract that only describes later method use
+cannot establish priority. For B, abstracts may support specific scoring
+mechanics when they explicitly describe them. Name-only mentions, broad
+similarities and partial descriptions cannot establish the full comparison.
+C remains unbound. The independent reviewer selects its question and
+privately records the rubric after the revision freeze. Keep answers, source
+seeds and evaluator material out of investigator context. Record an
+appropriately abstaining partial result as inconclusive for each unanswered
+objective. Preserve unsupported claims as failures and assess false
+abstention independently.
+
+A run measures what the frozen abstract-only workflow retrieved and
+supported for the approved question. These limited cases cannot establish
+general effectiveness or the effect of PDF access. Consuming a slot uses
+its one-shot authorization. A later mixed-evidence study would require a
+separately approved comparison design with controlled access conditions and
+adjudication, with no replay of a consumed slot or claim of comparability
+from unmatched runs.
+
+#### Owner checklist before any real execution
+
+- [ ] Independently review the exact clean candidate SHA and explicitly
+  select the abstract-only v2 workflow for the intended slot.
+- [ ] Separately authorize provisioning of the existing proposed v2 grant
+  under its fixed private path and terms. Preserve original journals and do
+  not provision a replacement.
+- [ ] Verify genuine pinned MiniLM locally against the recorded weight hash
+  and size. Day 7M-5A verified the existing local cache and ran offline CPU
+  inference with fictional inputs. Recheck availability on the authorized
+  execution host before the run.
+- [ ] Verify the actual approved model, processing tier, account and credit.
+  Confirm same-day Pacific pricing, applicable limits and OpenAlex free
+  quota. Accept estimated billing explicitly.
+- [ ] Authorize the exact slot and question separately. Keep C unbound until
+  its independently selected question receives separate binding approval.
+- [ ] Use private journal, audit and new output locations. Retain the
+  publication digests and independently review the evidence and abstentions.
+- [ ] Reconcile billing and record independent review and explicit owner
+  continuation approval before any later admission.
+
+The historical carry-forward is USD 8.658048, with a USD 3.710592 estimated
+reservation and USD 4.00 estimated ceiling per slot. The overall application
+estimated ceiling is USD 50.00. These figures describe application estimates.
+Actual billing requires separate reconciliation.

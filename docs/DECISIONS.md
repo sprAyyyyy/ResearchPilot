@@ -329,3 +329,12 @@ The input acquisition service uses one bounded trusted process and the
 same deadline as the parser. It returns hash-bound bytes and sends no
 pathname to the parser. Target-host acceptance uses explicit collected
 and executed inventories and retains the existing production blocker.
+
+### Day 7M-5A shared CLI integrity and execution scope
+
+Use the existing epoch integrity gate to determine whether a scientific
+report can be returned as a verified CLI outcome. Keep independent review
+as a separate continuation condition. Carry the abstract-only route
+forward for independent review under the existing one-shot v2 terms.
+Production mixed-evidence publication remains paused pending an explicit
+owner decision.

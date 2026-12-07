@@ -1178,3 +1178,14 @@ Lightweight verification exposed only the already installed lightweight
 dependency subset and passed 258 tests with 126 optional skips. No
 packages were installed. The explicit runtime backstop probe separately
 confirmed a real systemd runtime expiry.
+
+### Day 7M-5A abstract-only readiness review
+
+Review the shared epoch CLI against merged PR #21, including the corruption
+regressions and the distinction between publication integrity, scientific
+status and review pending. The mixed-evidence branch is paused at
+`576fb1dc30711aba21139aef926c7a5c262a56df`. Review the proposed abstract-only
+route and confirm the exact revision, scope and explicit owner decisions
+before any provisioning or generation. Scientific validation remains **NOT
+EXECUTED**.
+[Scope and operator checklist](demo/day-07m/PROSPECTIVE_EPOCH.md#day-7m-5a-abstract-only-execution-proposal)

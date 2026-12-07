@@ -123,3 +123,9 @@ separate bounded host acquisition service. The deployment acceptance
 procedure verifies the required standard and target-host inventories.
 Production PDF readiness remains blocked.
 [Lifecycle and target-host acceptance](docs/demo/day-07m/PDF_WORKER_READINESS.md#day-7m-3d-lifecycle-and-target-host-acceptance)
+
+Day 7M-5A reproduced and corrected the shared epoch CLI success check on
+merged PR #21. The proposed next scientific route is abstract-only and
+requires independent review plus explicit owner authorization for scope,
+provisioning and each generation. The mixed-evidence branch remains paused
+and production PDF readiness remains blocked.

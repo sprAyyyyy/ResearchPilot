@@ -19,6 +19,7 @@ from .academic import (
 )
 from .epoch import (
     EpochAccess, EpochApproval, EpochReview, bind_epoch_blind, epoch_status, provision_epoch, record_epoch_review,
+    verified_epoch_result,
 )
 from .experiments import ExperimentAccess, ExperimentApproval, bind_blind, provision, status
 from .export import markdown
@@ -185,8 +186,10 @@ def _run_experiment(args, journal: Path, revision: str, *, slot: str, epoch: boo
         ))
         if epoch:
             _publish_epoch_result(args.output, result, access)
+            result_status = verified_epoch_result(journal, result.run_id)
         else:
             _export_result(args.output, result)
+            result_status = result.run.report.status
     except (Exception, KeyboardInterrupt) as exc:
         try:
             (args.output / "failure.json").write_text(json.dumps({
@@ -198,13 +201,8 @@ def _run_experiment(args, journal: Path, revision: str, *, slot: str, epoch: boo
         if isinstance(exc, AcademicUnavailable):
             raise
         raise AcademicUnavailable("academic_experiment_report_unavailable") from None
-    if epoch and not any(
-        run_id == result.run_id and not locked
-        for _, run_id, _, _, locked in epoch_status(journal)["admissions"]
-    ):
-        raise AcademicUnavailable("academic_experiment_review_required")
-    if result.run.report.status != "complete":
-        raise AcademicUnavailable(f"academic_experiment_{result.run.report.status}")
+    if result_status != "complete":
+        raise AcademicUnavailable(f"academic_experiment_{result_status}")
 
 
 def _epoch(args) -> None:
