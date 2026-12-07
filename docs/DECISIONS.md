@@ -292,3 +292,11 @@ outcomes and the USD 8.658048 carry-forward in the proposed v2 epoch terms.
 Keep original journal integrity requirements for legacy operation and require
 separate production provisioning and per-slot generation decisions.
 [Decision and controls](demo/day-07m/PROSPECTIVE_EPOCH.md)
+
+## Day 7M-2 controlled academic mixed evidence
+
+Bind scientific discovery, rank protection and abstract-first bounded local
+imports to the explicit v2 academic mixed workflow. Preserve the default
+execution policies and require independent review of PDF isolation and actual
+document rights before real use.
+[Workflow and boundaries](demo/day-07m/ACADEMIC_MIXED_EVIDENCE.md)

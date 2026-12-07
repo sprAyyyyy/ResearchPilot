@@ -104,3 +104,9 @@ separate offline-tested prospective authorization epoch. Scientific readiness,
 production provisioning and per-slot generation remain blocked pending
 independent review and separate authorization.
 [Historical closure and prospective controls](docs/demo/day-07m/PROSPECTIVE_EPOCH.md)
+
+Day 7M-2 connects the authorized academic service and v2 epoch to the
+existing scientific discovery and local mixed-evidence graph in offline
+fixtures. The real-document parser, rights approvals and production gate
+remain pending.
+[Controlled academic workflow](docs/demo/day-07m/ACADEMIC_MIXED_EVIDENCE.md)

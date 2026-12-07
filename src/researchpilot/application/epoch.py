@@ -13,6 +13,8 @@ from stat import S_IMODE
 from tempfile import TemporaryDirectory
 
 from ..academic_accounting import read_accounting
+from ..academic_evidence import MIXED_WORKFLOW
+from ..offline_evidence import MAX_LOCAL_IMPORTS
 from ..schemas import ResearchRequest
 from .academic import AcademicAccess, AcademicUnavailable, Price
 from .experiments import (
@@ -29,10 +31,16 @@ EVIDENCE_GAP = "unavailable_or_unverified"
 VERSION = 2
 
 
-def _terms() -> str:
+def _terms(*, mixed_evidence: bool = False) -> str:
     terms = json.loads(_fixed_terms())
     for key in ("authorization", "original_run", "recovery_run"):
         del terms[key]
+    if mixed_evidence:
+        terms.update(
+            workflow=MIXED_WORKFLOW, scientific_discovery=True, preserve_provider_rank=True,
+            discovery_search_strategy="broad", local_import_limit=MAX_LOCAL_IMPORTS,
+            evidence_policy="abstract_first_local_pdf_explicit_cloud_excerpt",
+        )
     return json.dumps(terms | {
         "version": VERSION, "epoch": "day07m", "slots": EPOCH_SLOTS,
         "historical_evidence": EVIDENCE_GAP, "historical_recovery": "closed_by_owner",
@@ -44,14 +52,19 @@ def _terms() -> str:
     }, sort_keys=True)
 
 
-def _read_grant(db: sqlite3.Connection) -> str:
+def _read_grant(db: sqlite3.Connection, *, mixed_evidence: bool | None = None) -> str:
     row = db.execute("SELECT revision, terms, epoch_version FROM prospective_grant WHERE id=1").fetchone()
-    if row is None or row[1:] != (_terms(), VERSION) or re.fullmatch(r"[0-9a-f]{40}", row[0]) is None:
+    terms = (_terms(), _terms(mixed_evidence=True)) if mixed_evidence is None else (
+        _terms(mixed_evidence=mixed_evidence),
+    )
+    if row is None or row[1] not in terms or row[2] != VERSION or re.fullmatch(r"[0-9a-f]{40}", row[0]) is None:
         raise AcademicUnavailable("academic_epoch_terms_changed")
     return row[0]
 
 
-def provision_epoch(journal: Path, revision: str, *, approved: bool = False) -> None:
+def provision_epoch(
+    journal: Path, revision: str, *, approved: bool = False, mixed_evidence: bool = False,
+) -> None:
     if approved is not True or re.fullmatch(r"[0-9a-f]{40}", revision) is None:
         raise AcademicUnavailable("academic_epoch_provisioning_approval_required")
     if (
@@ -72,7 +85,7 @@ def provision_epoch(journal: Path, revision: str, *, approved: bool = False) -> 
                         terms TEXT NOT NULL, epoch_version INTEGER NOT NULL CHECK(epoch_version=2)
                     )
                 """)
-                db.execute("INSERT INTO prospective_grant VALUES (1, ?, ?, ?)", (revision, _terms(), VERSION))
+                db.execute("INSERT INTO prospective_grant VALUES (1, ?, ?, ?)", (revision, _terms(mixed_evidence=mixed_evidence), VERSION))
                 _create_run_schema(db, first_slot="A2")
                 AcademicAccess._attempt_schema(db)
                 db.execute("""
@@ -254,13 +267,14 @@ def epoch_status(journal: Path) -> dict:
 class EpochApproval(ExperimentApproval):
     model_verified_on: date | None = None
     limits_verified_on: date | None = None
+    mixed_evidence_approved: bool = False
+    mixed_binding_sha256: str | None = None
 
 
 class EpochAccess(ExperimentAccess):
     _slots = EPOCH_SLOTS
     _carry_forward = CARRY_FORWARD
     _prospective_limit = MAX_PROSPECTIVE
-    _read_grant = staticmethod(_read_grant)
     _needs_review = staticmethod(_needs_review)
     _grant_metadata = {"grant_version": VERSION, "historical_evidence": EVIDENCE_GAP}
 
@@ -268,8 +282,17 @@ class EpochAccess(ExperimentAccess):
         super().__init__(*args, execution=execution, **kwargs)
         self.accounting_path = accounting_path
 
+    def _read_grant(self, db: sqlite3.Connection) -> str:
+        return _read_grant(db, mixed_evidence=self.execution.mixed_evidence_approved is True)
+
     def _validate_billing(self, question: str, price: Price, *, operator_run: bool) -> None:
         super()._validate_billing(question, price, operator_run=operator_run)
+        binding = self.execution.mixed_binding_sha256
+        if self.execution.mixed_evidence_approved is True:
+            if binding is None or re.fullmatch(r"[0-9a-f]{64}", binding) is None:
+                raise AcademicUnavailable("academic_mixed_evidence_approval_required")
+        elif binding is not None:
+            raise AcademicUnavailable("academic_mixed_evidence_approval_required")
         today = pacific_today()
         if (
             self.execution.model_verified_on != today or self.execution.limits_verified_on != today
@@ -283,6 +306,8 @@ class EpochAccess(ExperimentAccess):
             "limits_verified_on": self.execution.limits_verified_on.isoformat(),
             "academic_accounting_path": str(self.accounting_path),
             "development_exposed": self.execution.slot == "A2",
+            **({"workflow": MIXED_WORKFLOW, "mixed_binding_sha256": self.execution.mixed_binding_sha256}
+               if self.execution.mixed_evidence_approved is True else {}),
         }
 
     def finish_run(self, run_id: str, status: str, reason: str, *, locked: bool) -> None:

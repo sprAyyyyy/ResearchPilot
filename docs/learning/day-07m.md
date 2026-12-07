@@ -24,3 +24,23 @@ after a crash.
 3. Why bind the blind question after freezing the revision?
    It reduces exposure during development, while keeping its answer and
    judgment criteria private from the investigator.
+
+## Day 7M-2 mixed academic evidence
+
+The grant freezes host workflow terms. The run separately binds approved
+documents. `academic_evidence.py` checks rights and exact bytes;
+`research_graph.py` waits for eligible abstracts and unresolved objectives;
+`application/ledger.py` verifies both abstract and page citations within
+one report.
+
+Debug exercise. Reproduce the offline `stale` case and inspect why a
+quarantined page cannot survive the snapshot check after synthesis.
+Explain the tradeoff of requiring a real-document parser gate even when
+trusted fixtures already pass.
+
+1. Why keep document bindings outside discovery? It avoids leaking prior
+   target knowledge into candidate generation and selection.
+2. Why bind rights separately from bibliographic OA? An accessible location
+   does not attest to permitted local processing or excerpt transmission.
+3. Why preserve exact page offsets and hashes? The verifier and reviewer
+   can resolve each citation against the same retained document revision.

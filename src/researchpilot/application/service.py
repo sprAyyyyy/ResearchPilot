@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import httpx
 
+from ..academic_evidence import AcademicMixedEvidence
 from ..academic_http import academic_http_client
 from ..config import Settings, load_settings
 from ..embeddings import FakeEmbedding, MiniLMEmbedding
@@ -29,6 +30,7 @@ from ..research_report import ResearchReport, Usage
 from ..retrieval import ChromaEvidenceStore
 from ..schemas import ACADEMIC_FATAL_CODES, FatalAcademicError, ResearchRequest
 from .academic import AcademicAccess, AcademicUnavailable
+from .epoch import EpochAccess
 from .fixture import ASSESSMENT_NOTICE, DEMO_NOTICE, SNAPSHOT_NOTICE, Mode
 from .ledger import verify_report, verify_run_metrics
 
@@ -84,6 +86,7 @@ class ResearchService:
         academic: AcademicAccess | None = None, academic_provider_factory=None,
         embedding_factory=MiniLMEmbedding, model_transport: httpx.MockTransport | None = None,
         evidence_first: bool = True, phase_policy: PhasePolicy = PhasePolicy(),
+        academic_mixed: AcademicMixedEvidence | None = None,
     ) -> None:
         if max_concurrent < 1:
             raise ValueError("Admission limit must be positive")
@@ -94,11 +97,13 @@ class ResearchService:
         self._store_factory = store_factory
         self._runner = runner
         self._academic = academic
+        self._controlled_academic_provider = academic_provider_factory is not None
         self._academic_provider_factory = academic_provider_factory or (lambda: MCPAcademicProvider("academic"))
         self._embedding_factory = embedding_factory
         self._model_transport = model_transport
         self._evidence_first = evidence_first
         self._phase_policy = phase_policy
+        self._academic_mixed = academic_mixed
 
     @property
     def academic_enabled(self) -> bool:
@@ -112,6 +117,18 @@ class ResearchService:
             raise AcademicUnavailable("academic_disabled")
         if academic is not None and academic.approval.experimental and not operator_run:
             raise AcademicUnavailable("academic_experimental_operator_required")
+        mixed = self._academic_mixed if mode == "academic" else None
+        mixed_approved = isinstance(academic, EpochAccess) and academic.execution.mixed_evidence_approved is True
+        if mixed_approved != (mixed is not None) or (mixed is not None and (
+            mixed.authorized is not True or not operator_run
+            or mixed.binding_sha256 != academic.execution.mixed_binding_sha256
+        )):
+            raise AcademicUnavailable("academic_mixed_evidence_approval_required")
+        if mixed is not None and (
+            mixed.trusted_offline_fixtures is not True or not isinstance(self._model_transport, httpx.MockTransport)
+            or not self._controlled_academic_provider or academic.settings.allow_cloud_private_input
+        ):
+            raise AcademicUnavailable("academic_pdf_parser_isolation_unverified")
         if self._slots.locked():
             raise CapacityReached
         # The uncontended acquisition has no suspension point on this event loop.
@@ -149,7 +166,10 @@ class ResearchService:
                                 )
                             else:
                                 embedding = FakeEmbedding()
-                            store = self._store_factory(Path(directory), embedding, corpus)
+                            store = (
+                                self._store_factory(Path(directory), embedding, corpus, full_text=True)
+                                if mixed is not None else self._store_factory(Path(directory), embedding, corpus)
+                            )
                             try:
                                 transport = (
                                     academic_http_client(self._model_transport)
@@ -175,13 +195,18 @@ class ResearchService:
                                             strict_model_output=meter.grant.experimental,
                                             evidence_roles=EvidenceFirstModel(model) if self._evidence_first else None,
                                             phase_policy=self._phase_policy,
+                                            scientific_discovery=mixed is not None,
+                                            preserve_provider_rank=mixed is not None,
                                         )
                                     else:
                                         dependencies = Dependencies(
                                             ScriptedInvestigator(registry, mode), ScriptedPlanner(),
                                             ScriptedAssessor(), registry, store,
                                         )
-                                    run = await self._runner(request, dependencies, settings)
+                                    run = (
+                                        await self._runner(request, dependencies, settings, _academic_mixed=mixed)
+                                        if mixed is not None else await self._runner(request, dependencies, settings)
+                                    )
                             except FatalAcademicError as exc:
                                 run = self._provider_failure(request, academic=True, reason=exc.code)
                             except MCPClientError:
@@ -191,7 +216,8 @@ class ResearchService:
                                     raise ValueError("Unexpected academic run provenance")
                                 notices = (
                                     "Model assessment is a proxy for independent scientific review.",
-                                    "Abstract evidence does not establish full-paper review.",
+                                    ("Local page excerpts have limited scope." if mixed is not None
+                                     else "Abstract evidence does not establish full-paper review."),
                                     "Remote source freshness depends on explicit lookup and refresh.",
                                 )
                             else:

@@ -1117,3 +1117,10 @@ Review the [v2 epoch and scientific gates](demo/day-07m/PROSPECTIVE_EPOCH.md).
 Reproduce `pytest -q tests/test_day07m_epoch.py tests/test_day07f.py` with the
 locked full profile in an isolated network namespace. Keep the production
 epoch absent pending independent review and separate owner approval.
+
+### Day 7M-2 controlled academic mixed evidence
+
+Reproduce the comparison in the locked full profile with
+`pytest -q -s tests/test_day04.py -k controlled_academic_mixed` inside the
+isolated network namespace. See the [workflow and parser readiness record](demo/day-07m/ACADEMIC_MIXED_EVIDENCE.md).
+The CLI's real mixed-evidence run remains blocked before reservation.

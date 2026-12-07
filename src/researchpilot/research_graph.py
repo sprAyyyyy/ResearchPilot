@@ -23,6 +23,7 @@ from .discovery_policy import (
 from .documents import ingest_abstract, sha256
 from .local_work import local_work
 from .model_research import AssessmentRejected
+from .academic_evidence import AcademicLocalPDF, AcademicMixedEvidence
 from .offline_evidence import MAX_LOCAL_IMPORTS, LocalFixturePDF
 from .openalex import SearchStrategy
 from .providers import ModelProvider, ModelResponseError, ModelTransportError
@@ -157,7 +158,7 @@ class _Context:
     retrieval_keys: set[tuple[str, str]] = field(default_factory=set)
     search_positions: dict[str, SearchPosition] = field(default_factory=dict)
 
-    local_fixtures: tuple[LocalFixturePDF, ...] = ()
+    local_fixtures: tuple[LocalFixturePDF | AcademicLocalPDF, ...] = ()
     local_attempts: set[tuple[str, str]] = field(default_factory=set)
 
     @property
@@ -396,8 +397,7 @@ def _remember_search_positions(
 async def _execute_retrieval(deps: Dependencies, call: ToolCall, request: ResearchRequest) -> ToolResult:
     if not deps.store.full_text_enabled:
         return await deps.registry.execute(call, request)
-    # The unchanged production registry has an abstract-only result contract.
-    # The fixture graph uses the same parser and budget with Manifest v3 results.
+    # Manifest v3 uses the same retrieval arguments and budget as the registry.
     try:
         args = parse_evidence_arguments(call.arguments, request, deps.store.corpus)
     except EvidenceArgumentError:
@@ -409,7 +409,7 @@ async def _execute_retrieval(deps: Dependencies, call: ToolCall, request: Resear
         )
     except Exception:
         return ToolResult(call.call_id, error="tool_failure")
-    return ToolResult(call.call_id, retrieval=result, source="synthetic_fixture")
+    return ToolResult(call.call_id, retrieval=result, source="openalex" if deps.store.corpus == "academic" else "synthetic_fixture")
 
 
 async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
@@ -813,8 +813,19 @@ def _select_evidence_context(state: ResearchState, ledger: tuple[Evidence, ...])
     return tuple(selected)
 
 
+class AcademicEvidenceInvalid(ValueError):
+    """Authoritative academic mixed-evidence validation rejected the current ledger."""
+
+
 async def _current_context(state: ResearchState, store: ChromaEvidenceStore) -> tuple[tuple[Evidence, ...], dict]:
-    ledger = await local_work(_current_evidence, state, store, state["evidence"])
+    try:
+        ledger = await local_work(_current_evidence, state, store, state["evidence"])
+    except Exception:
+        if store.full_text_enabled and store.corpus == "academic":
+            raise AcademicEvidenceInvalid("academic_mixed_evidence_invalid") from None
+        raise
+    if store.full_text_enabled and store.corpus == "academic" and len(ledger) != len(state["evidence"]):
+        raise AcademicEvidenceInvalid("academic_mixed_evidence_invalid")
     selected = _select_evidence_context(state, ledger)
     return selected, {
         "validated_evidence_count": len(ledger),
@@ -947,11 +958,18 @@ async def evidence_gap(state: ResearchState, runtime: Runtime[_Context]):
         can_follow = False
     detail = {**selection, "evidence_count": len(evidence), "missing_or_unconfirmed": missing,
               "possible_conflicts": conflicts, **_phase_remaining(context)}
-    if fixture and missing and (assessed or not evidence) and monotonic() < budget.expires_at:
+    if fixture and missing and (assessed or (not evidence and isinstance(fixture, LocalFixturePDF))) and (
+        monotonic() < budget.expires_at
+    ):
         binding = fixture.binding
         context.local_attempts.add((binding.paper_id, binding.slot))
         try:
-            pages, chunks = await local_work(fixture.import_into, deps.store)
+            if isinstance(fixture, AcademicLocalPDF):
+                if not budget.take_tool():
+                    return _stop(state, context, "evidence_gap", "tool_limit", started)
+                pages, chunks = await local_work(fixture.import_into, deps.store, budget.expires_at)
+            else:
+                pages, chunks = await local_work(fixture.import_into, deps.store)
         except (OSError, ValueError):
             detail["local_import"] = {"paper_id": binding.paper_id, "outcome": "rejected", "attempts": len(context.local_attempts)}
         except Exception:
@@ -1004,6 +1022,8 @@ async def final_verification(state: ResearchState, runtime: Runtime[_Context]):
         snapshot = state["synthesis_evidence"]
         ledger = await local_work(_current_evidence, state, deps.store, snapshot)
         if not ledger or ledger != snapshot:
+            if deps.store.full_text_enabled and deps.store.corpus == "academic":
+                raise AcademicEvidenceInvalid("academic_mixed_evidence_invalid")
             return _record(state, context, "final_verification", "snapshot_invalidated", started,
                            termination="provider_error", failure_kind="evidence_backend",
                            errors=(*state["errors"], "snapshot_invalidated"))
@@ -1017,6 +1037,8 @@ async def final_verification(state: ResearchState, runtime: Runtime[_Context]):
             state["coverage_conflicts"], **scope,
         )
         checked = _reconcile(state["plan"], claims, ledger)
+    except AcademicEvidenceInvalid:
+        raise
     except AssessmentRejected as exc:
         return _record(state, context, "final_verification", "invalid_assessment", started,
                        termination="invalid_assessment", rejected_batch=(exc.claims, exc.citations))
@@ -1085,10 +1107,15 @@ async def report_composer(state: ResearchState, runtime: Runtime[_Context]):
     try:
         ledger = await local_work(_current_evidence, state, context.dependencies.store, state["evidence"])
     except Exception:
+        if context.dependencies.store.full_text_enabled and context.dependencies.store.corpus == "academic":
+            raise AcademicEvidenceInvalid("academic_mixed_evidence_invalid") from None
         ledger = ()
         reason = "provider_error"
     else:
         reason = state["termination"] or "provider_error"
+    if (context.dependencies.store.full_text_enabled and context.dependencies.store.corpus == "academic"
+            and len(ledger) != len(state["evidence"])):
+        raise AcademicEvidenceInvalid("academic_mixed_evidence_invalid")
     report = _compose(state, ledger, context.usage, reason, context.dependencies.assessor.source)
     if context.dependencies.evidence_roles is not None and report.missing_subquestions:
         report = replace(report, limitations=(
@@ -1170,12 +1197,22 @@ def build_graph():
 
 async def run_research(
     request: ResearchRequest, dependencies: Dependencies, settings: Settings, *, recursion_limit: int | None = None,
-    _local_fixtures: tuple[LocalFixturePDF, ...] = (),
+    _local_fixtures: tuple[LocalFixturePDF, ...] = (), _academic_mixed: AcademicMixedEvidence | None = None,
 ) -> ResearchRun:
-    if getattr(dependencies.store, "full_text_enabled", False) != bool(_local_fixtures) or (
-        _local_fixtures and (dependencies.store.corpus != "synthetic" or not dependencies.scientific_discovery)
+    if _academic_mixed is not None and (
+        _local_fixtures or _academic_mixed.authorized is not True or _academic_mixed.trusted_offline_fixtures is not True
+        or dependencies.store.corpus != "academic" or not dependencies.preserve_provider_rank
+        or dependencies.discovery_search_strategy != "broad" or settings.allow_cloud_private_input
     ):
-        raise ValueError("Mixed evidence requires the authorized offline fixture entry point")
+        raise ValueError("Academic mixed evidence requires the frozen controlled workflow")
+    local_inputs = _academic_mixed.bindings if _academic_mixed is not None else _local_fixtures
+    if getattr(dependencies.store, "full_text_enabled", False) != bool(local_inputs) or (
+        _local_fixtures and (
+            dependencies.store.corpus != "synthetic" or not dependencies.scientific_discovery
+            or any(not isinstance(item, LocalFixturePDF) for item in _local_fixtures)
+        )
+    ):
+        raise ValueError("Mixed evidence requires an authorized mixed-evidence entry point")
     if dependencies.scientific_discovery and dependencies.evidence_roles is None:
         raise ValueError("Scientific discovery requires the evidence-first graph")
     if dependencies.preserve_provider_rank and not dependencies.scientific_discovery:
@@ -1185,7 +1222,7 @@ async def run_research(
         raise ValueError("The graph requires the host model's paper and local evidence registry")
     started = monotonic()
     budget = RunBudget.start(settings)
-    context = _Context(dependencies, budget, local_fixtures=_local_fixtures)
+    context = _Context(dependencies, budget, local_fixtures=local_inputs)
     state: ResearchState = {
         "request": request, "plan": (), "messages": (), "proposals": (), "pending": (),
         "observations": (), "search_history": (), "candidates": (), "selected": (), "evidence": (), "source_issues": (),
@@ -1196,7 +1233,7 @@ async def run_research(
     graph = build_evidence_first_graph() if evidence_first else build_graph()
     limit = recursion_limit if recursion_limit is not None else (
         settings.max_model_calls + settings.max_tool_calls + MAX_RESEARCH_ROUNDS + (16 if evidence_first else 5)
-        + (2 * MAX_LOCAL_IMPORTS if _local_fixtures else 0)
+        + (2 * MAX_LOCAL_IMPORTS if local_inputs else 0)
     )
     deadline = asyncio.timeout_at(budget.expires_at)
     try:
@@ -1216,6 +1253,8 @@ async def run_research(
         reason = "deadline" if deadline.expired() else "provider_error"
     except GraphRecursionError:
         reason = "recursion_limit"
+    except AcademicEvidenceInvalid:
+        raise
     except Exception:
         reason = "provider_error"
     # A hard stop leaves no time to recheck live evidence. Never return it as current.
