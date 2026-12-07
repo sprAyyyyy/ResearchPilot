@@ -21,7 +21,10 @@ def _check_policy(unit: str) -> None:
     if not membership.startswith("0::/") or membership.rsplit("/", 1)[-1] != unit:
         raise RuntimeError("input isolation unavailable")
     group = Path("/sys/fs/cgroup") / membership.removeprefix("0::/")
-    for name, expected in {"memory.max": str(INPUT_MEMORY), "memory.swap.max": "0", "pids.max": "1"}.items():
+    expected_limits = {
+        "memory.max": str(INPUT_MEMORY), "memory.swap.max": "0", "pids.max": "1", "cpu.max": "100000 100000",
+    }
+    for name, expected in expected_limits.items():
         if (group / name).read_text().strip() != expected:
             raise RuntimeError("input isolation unavailable")
     if (resource.getrlimit(resource.RLIMIT_AS) != (INPUT_MEMORY, INPUT_MEMORY)

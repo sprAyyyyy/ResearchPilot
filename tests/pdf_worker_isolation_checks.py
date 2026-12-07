@@ -159,7 +159,8 @@ def test_c11_aggregate_memory_exhaustion(monkeypatch):
         await asyncio.wait_for(watch.started.wait(), 3)
         assert watch.line == b"resident\n"
         assert int((watch.group / "memory.current").read_text()) >= 300 * 1024 * 1024
-        assert (watch.group / "memory.max").read_text().strip() == str(worker.MEMORY)
+        assert (watch.group / "memory.max").read_text().strip() == "536870912"
+        assert (watch.group / "memory.oom.group").read_text().strip() == "1"
         assert (watch.group / "memory.swap.max").read_text().strip() == "0"
         with pytest.raises(PDFError, match="worker_failed"):
             await task
@@ -174,6 +175,14 @@ def test_c11_cpu_quota_under_contention(monkeypatch):
         task = asyncio.create_task(_probe("cpu"))
         await asyncio.wait_for(watch.started.wait(), 3)
         assert (watch.group / "cpu.max").read_text().strip() == "100000 100000"
+        assert (watch.group / "cpu.max.burst").read_text().strip() == "0"
+        values = {key: (watch.group / name).read_text().strip() for key, name in {
+            "parser_memory": "memory.max", "parser_swap": "memory.swap.max", "parser_tasks": "pids.max",
+            "parser_cpu_quota": "cpu.max", "parser_cpu_burst": "cpu.max.burst", "parser_oom_group": "memory.oom.group",
+        }.items()}
+        print("PDF_POLICY_PARSER " + json.dumps({
+            key: value.replace(" ", "/") if key.endswith("quota") else int(value) for key, value in values.items()
+        }))
         throttled = 0
         previous = 0
         while not task.done():
@@ -353,7 +362,20 @@ def test_l13_real_manager_expires_unit_without_host_stop(tmp_path, monkeypatch):
     """Observe the manager's runtime backstop before asking it to clean up."""
     probe = tmp_path / "runtime_backstop.py"
     marker = tmp_path / "started"
-    probe.write_text(f"from pathlib import Path\nfrom time import sleep\nPath({str(marker)!r}).touch()\nsleep(20)\n")
+    probe.write_text(
+        "import json, resource\n"
+        "from pathlib import Path\n"
+        "from time import sleep\n"
+        "group = Path('/sys/fs/cgroup') / Path('/proc/self/cgroup').read_text().strip().removeprefix('0::/')\n"
+        "policy = {key: int((group / name).read_text()) for key, name in "
+        "{'acquisition_memory': 'memory.max', 'acquisition_swap': 'memory.swap.max', "
+        "'acquisition_tasks': 'pids.max'}.items()}\n"
+        "policy['acquisition_cpu_quota'] = (group / 'cpu.max').read_text().strip().replace(' ', '/')\n"
+        "policy['acquisition_address_space'] = resource.getrlimit(resource.RLIMIT_AS)[0]\n"
+        "policy['acquisition_descriptors'] = resource.getrlimit(resource.RLIMIT_NOFILE)[0]\n"
+        f"Path({str(marker)!r}).write_text(json.dumps(policy))\n"
+        "sleep(20)\n"
+    )
     monkeypatch.setattr(worker, "INPUT_HELPER", probe)
 
     async def run():
@@ -370,7 +392,7 @@ def test_l13_real_manager_expires_unit_without_host_stop(tmp_path, monkeypatch):
                 assert await process.wait() != 0
                 code, result = await worker._manager("show", "--property=Result", unit)
                 assert code == 0 and result.strip() == b"Result=timeout"
-                assert marker.is_file()
+                print("PDF_POLICY_ACQUISITION " + json.dumps(json.loads(marker.read_text())))
         finally:
             await worker._finish(execution, launcher, [], monotonic() + 5)
     asyncio.run(run())

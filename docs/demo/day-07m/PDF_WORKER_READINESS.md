@@ -160,11 +160,10 @@ the graph blocks publication. The task resumes cleanup if the launcher
 later resolves. Successful reconciliation clears admission for a fresh
 identity. If the manager stays inaccessible, cleanup cannot be proven, or
 application shutdown interrupts the owner, the record persists. A same-boot
-restart fails closed. A verified kernel boot change is the automatic
-recovery path for a record left after process shutdown or failed
-reconciliation. No same-boot operator override is provided. A fresh process
-was tested against a same-boot record. The changed-boot check was fault
-injected without rebooting the host.
+restart fails closed. Day 7M-3F also blocks admission on a different boot
+UUID when an unresolved record remains. Safe reconciliation requires
+independent evidence of disposition. The application provides no
+automatic cross-boot clearing or operator override.
 
 The trusted acquisition service reads the nominated path once, hashes
 those bytes and returns a bounded word of status plus the approved buffer.
@@ -192,8 +191,9 @@ checkout, a working user manager and an offline network namespace.
 ```bash
 unshare --map-current-user --net --keep-caps sh -ec '
   ip link set lo up
-  exec .venv/bin/python eval/accept_pdf_worker.py --run-id deployment-fixture-01
-'
+  exec .venv/bin/python eval/accept_pdf_worker.py --run-id deployment-fixture-01 \
+    --expected-revision "$1" --expected-policy "$2"
+' sh "$APPROVED_REVISION" "$APPROVED_POLICY"
 ```
 
 Pass `--uv /absolute/path/to/uv` if the existing executable is outside
@@ -201,8 +201,8 @@ Pass `--uv /absolute/path/to/uv` if the existing executable is outside
 installing packages. It emits sanitized JSON and exits nonzero unless all
 required stages pass. It verifies sorted pytest node inventories from both
 collection and JUnit results, as well as failures and skips. The current
-inventories are 544 full, 30 explicit isolation, 18 generic lifecycle
-faults and eight controlled comparison cases. The comparison contains
+inventories are 587 full, 30 explicit isolation, 18 generic lifecycle
+faults, 43 targeted review cases and eight controlled comparison cases. The comparison contains
 three matched pairs and the rejection, stale evidence and containment
 scenarios. The original hosted CI XML gate and frozen synthetic replay run
 as separate required stages. Intentional test inventory changes require
@@ -220,3 +220,63 @@ remains blocked. Independent re-review should focus on launch
 acknowledgment, control-bus failures and same-boot recovery, the duration
 and persistence of the ownership lease, and the acquisition process
 boundary on the exact target host.
+
+
+## Day 7M-3F targeted review fixes
+
+The baseline admitted a synthetic unresolved record containing 36 hyphens
+as its boot identity. A failed manager stop followed by a transient inactive
+snapshot returned before the launcher exited. The acceptance gate also
+passed a substituted revision with a self-consistent replay and a mocked
+768 MiB parser memory limit. These probes used synthetic state and manager
+responses.
+
+Current and stored boot IDs must be canonical, non-nil UUIDs. The private
+state directory remains a trust assumption. The reader bounds ownership
+records before decoding, and invalid records remain in place. The worker
+checks ownership before dispatching even the manager preflight. Matching
+or differing UUIDs cannot authorize a new owner while a record remains.
+
+Early stop only assists termination. The manager must first acknowledge the
+unique start, or the launcher must report successful wait completion. After
+the launcher is reaped, the owner performs a final stop and verifies fresh
+manager state, outstanding jobs, removal of the known cgroup and the runtime directory.
+An unavailable or ambiguous response leaves the record in place. The
+existing deadlines and bounded reclamation remain in force.
+
+Set `APPROVED_REVISION` to a separately supplied full lowercase commit SHA
+and `APPROVED_POLICY` to a separately supplied regular JSON policy file.
+The expected file has these exact fields and types for this policy:
+
+```json
+{
+  "parser_memory": 536870912,
+  "parser_address_space": 536870912,
+  "parser_swap": 0,
+  "parser_tasks": 8,
+  "parser_cpu_quota": "100000/100000",
+  "parser_cpu_burst": 0,
+  "parser_oom_group": 1,
+  "scratch": 16777216,
+  "max_result": 604096,
+  "acquisition_memory": 67108864,
+  "acquisition_address_space": 67108864,
+  "acquisition_swap": 0,
+  "acquisition_tasks": 1,
+  "acquisition_cpu_quota": "100000/100000",
+  "acquisition_descriptors": 32,
+  "max_input": 10485760,
+  "pages": 30,
+  "characters": 100000,
+  "seconds": 30,
+  "max_import_attempts": 2,
+  "acquisition_parser_overlap": false
+}
+```
+
+The gate records the SHA-256 of the exact supplied bytes, compares launch
+configuration with the file, compares kernel observations from the required
+real-unit probes, and checks the clean revision at both ends. Use a fresh
+run ID. Operator selection of the expected inputs is a trust assumption.
+Acceptance carries no production authority. Intermittent failure remains
+unexplained.

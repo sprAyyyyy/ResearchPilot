@@ -7,10 +7,12 @@ import json
 import os
 import platform
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from time import monotonic
 from xml.etree import ElementTree
 
 from researchpilot import pdf_worker as worker
@@ -19,11 +21,13 @@ from researchpilot.full_text import MAX_BYTES, MAX_CHARS, MAX_PAGES, MAX_PARSE_S
 ROOT = Path(__file__).resolve().parents[1]
 EXTRAS = ["--extra", "rag", "--extra", "semantic", "--extra", "mcp", "--extra", "graph", "--extra", "app"]
 SUITES = {
-    "full": (544, "d97f0f974fe585e612f0f2241b77a2ffd622636a72ec99b3c837c6906532e3d1", []),
+    "full": (587, "c0d90484ea65675463a44c6793627b417d762da301fcf17d223e750c9bdf322a", []),
     "isolation": (30, "84d50199aab83c732a1c89c10f50874f21e98ccaee0d53f09a94ec8238b3661f",
-                  ["tests/pdf_worker_isolation_checks.py"]),
+                  ["-s", "tests/pdf_worker_isolation_checks.py"]),
     "faults": (18, "93d86c96a586940e90928c8f41bb74fb32461be7972e315712bc2be09602a1ec",
                ["tests/test_pdf_worker_lifecycle.py"]),
+    "review": (43, "dc9a7a654801ab9dd85a9577d00f4879ae6acbe7ef9adedf6d26046db3f45b79",
+               ["tests/test_pdf_worker_review_fixes.py"]),
     "mixed": (8, "ef07b8b0702996f54ebb7dfcad34f589e2425427fa006068713aa30ad2fd24e6",
               ["-s", "tests/test_day04.py", "-k", "controlled_academic_mixed"]),
 }
@@ -99,6 +103,15 @@ def _suite(name, directory, env, run_prefix, summary):
         collection.returncode == run.returncode == 0 and len(nodes) == len(recorded) == expected
         and _fingerprint(nodes) == _fingerprint(recorded) == identity and not any(issues.values())
     )
+    if name == "isolation":
+        for role in ("PARSER", "ACQUISITION"):
+            matches = re.findall(rf"PDF_POLICY_{role} (\{{[^\n]+\}})", run.stdout)
+            if len(matches) == 1:
+                values = json.loads(matches[0])
+                summary[role.lower() + "_observed"] = {
+                    key: value for key, value in values.items() if key in APPROVED_LIMITS
+                    and (type(value) is int or (type(value) is str and re.fullmatch(r"[0-9]+/[0-9]+", value)))
+                }
     if name == "mixed":
         matches = re.findall(r"DAY07M2_COMPARISON (abstract|method|priority) (\{[^\n]+\})", run.stdout)
         observations = {}
@@ -126,11 +139,96 @@ def _ci_gate(directory, env, run_prefix):
     return _run([*run_prefix, "python", "-"], env=env | {"RUNNER_TEMP": str(directory)}, script=source).returncode
 
 
-def _gate(report, uv, run_id):
+POLICY_LIMIT = 4096
+APPROVED_LIMITS = {
+    "parser_memory": 536870912, "parser_address_space": 536870912, "parser_swap": 0,
+    "parser_tasks": 8, "parser_cpu_quota": "100000/100000", "parser_cpu_burst": 0, "parser_oom_group": 1,
+    "scratch": 16777216, "max_result": 604096, "acquisition_memory": 67108864,
+    "acquisition_address_space": 67108864, "acquisition_swap": 0, "acquisition_tasks": 1,
+    "acquisition_cpu_quota": "100000/100000", "acquisition_descriptors": 32, "max_input": 10485760,
+    "pages": 30, "characters": 100000, "seconds": 30, "max_import_attempts": 2, "acquisition_parser_overlap": False,
+}
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate_policy_field")
+    return fields
+
+
+def _expected_policy(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("expected_policy_requires_regular_file")
+        raw = handle.read(POLICY_LIMIT + 1)
+    if len(raw) > POLICY_LIMIT:
+        raise ValueError("oversized_policy")
+    value = json.loads(raw, object_pairs_hook=_unique_fields)
+    if (
+        type(value) is not dict or value.keys() != APPROVED_LIMITS.keys()
+        or any(type(value[key]) is not type(limit) or value[key] != limit for key, limit in APPROVED_LIMITS.items())
+    ):
+        raise ValueError("invalid_expected_policy")
+    return value, hashlib.sha256(raw).hexdigest()
+
+
+def _launch_properties(command):
+    return dict(command[index + 1].split("=", 1) for index, arg in enumerate(command) if arg == "-p")
+
+
+def _candidate_policy():
+    from researchpilot.offline_evidence import MAX_LOCAL_IMPORTS
+
+    unit = "researchpilot-pdf-" + "0" * 32 + ".service"
+    parser = _launch_properties(worker._launch_args(unit, monotonic() + 10))
+    acquisition = _launch_properties(worker._input_args(unit, monotonic() + 10))
+
+    def quota(properties):
+        percent, period = properties["CPUQuota"], properties["CPUQuotaPeriodSec"]
+        micros = int(period.removesuffix("ms")) * 1000
+        return f"{int(percent.removesuffix('%')) * micros // 100}/{micros}"
+
+    return {
+        "parser_memory": int(parser["MemoryMax"]), "parser_address_space": int(parser["LimitAS"]),
+        "parser_swap": int(parser["MemorySwapMax"]), "parser_tasks": int(parser["TasksMax"]),
+        "parser_cpu_quota": quota(parser), "parser_cpu_burst": 0,
+        "parser_oom_group": int(parser["OOMPolicy"] == "kill"),
+        "scratch": worker.TEMP_BYTES, "max_result": worker.MAX_RESULT,
+        "acquisition_memory": int(acquisition["MemoryMax"]), "acquisition_address_space": int(acquisition["LimitAS"]),
+        "acquisition_swap": int(acquisition["MemorySwapMax"]), "acquisition_tasks": int(acquisition["TasksMax"]),
+        "acquisition_cpu_quota": quota(acquisition), "acquisition_descriptors": int(acquisition["LimitNOFILE"]),
+        "max_input": MAX_BYTES, "pages": MAX_PAGES, "characters": MAX_CHARS, "seconds": MAX_PARSE_SECONDS,
+        "max_import_attempts": MAX_LOCAL_IMPORTS, "acquisition_parser_overlap": False,
+    }
+
+
+def _verify_revision(report, expected_revision, phase):
+    actual = _stdout("git", "rev-parse", "HEAD")
+    report[phase] = actual
+    if actual != expected_revision or _stdout("git", "status", "--porcelain"):
+        raise ValueError("expected_clean_revision_mismatch")
+
+
+def _gate(report, uv, run_id, expected_revision, expected_policy):
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
+        raise ValueError("invalid_expected_revision")
+    report["expected_revision"] = expected_revision
+    _verify_revision(report, expected_revision, "revision")
+    policy, digest = _expected_policy(expected_policy)
+    report["expected_policy_sha256"] = digest
+    observed = _candidate_policy()
+    report["resource_policy"] = observed
+    report["policy_comparison"] = observed == policy
+    if not report["policy_comparison"]:
+        raise ValueError("expected_policy_mismatch")
+    folder = ROOT / "eval" / "runs" / run_id
+    if folder.exists() or folder.is_symlink():
+        raise ValueError("stale_replay_output")
     _check_network()
-    if os.getuid() == 0 or _stdout("git", "status", "--porcelain"):
-        raise ValueError("clean_non_root_checkout_required")
-    report["revision"] = _stdout("git", "rev-parse", "HEAD")
+    if os.getuid() == 0:
+        raise ValueError("non_root_target_required")
     code, systemd = asyncio.run(asyncio.wait_for(worker._manager("show", "--property=Version"), timeout=5))
     controllers = sorted(Path("/sys/fs/cgroup/cgroup.controllers").read_text().split())
     filesystem = _stdout("/usr/bin/findmnt", "-n", "-o", "FSTYPE", "-T", str(ROOT))
@@ -148,17 +246,6 @@ def _gate(report, uv, run_id):
         or not {"cpu", "memory", "pids"}.issubset(controllers)
     ):
         raise ValueError("target_host_prerequisites_unavailable")
-    policy = {
-        "memory": worker.MEMORY, "address_space": worker.MEMORY, "swap": 0,
-        "tasks": worker.TASKS, "cpu_quota": "100000/100000",
-        "scratch": worker.TEMP_BYTES, "max_result": worker.MAX_RESULT, "max_input": MAX_BYTES,
-        "pages": MAX_PAGES, "characters": MAX_CHARS, "seconds": MAX_PARSE_SECONDS,
-        "cleanup_reserve_seconds": worker.CLEANUP_SECONDS,
-        "acquisition_memory": worker.INPUT_MEMORY, "acquisition_tasks": 1, "acquisition_descriptors": 32,
-    }
-    report["resource_policy"] = policy | {
-        "sha256": hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest(),
-    }
     env = _environment()
     report["locked_environment_exit"] = _run([uv, "sync", "--locked", "--offline", "--check", *EXTRAS], env=env).returncode
     if report["locked_environment_exit"] != 0:
@@ -179,7 +266,6 @@ def _gate(report, uv, run_id):
         replay = _run([*prefix, "python", "eval/run_dev.py", "--run-id", run_id], env=env, timeout=120)
         report["frozen"]["exit"] = replay.returncode
         if replay.returncode == 0:
-            folder = ROOT / "eval" / "runs" / run_id
             metrics = json.loads((folder / "metrics.json").read_text())
             config = json.loads((folder / "config.json").read_text())
             replay_summary = {key: metrics[key] for key in ("case_count", "attempted_cases", "excluded_cases", "failures")}
@@ -189,10 +275,20 @@ def _gate(report, uv, run_id):
                 "case_count": 20, "attempted_cases": 5, "excluded_cases": 15, "failures": 0,
                 "external_provider_requests": 0,
             }
+    _verify_revision(report, expected_revision, "final_revision")
+    isolation = report["suites"]["isolation"]
+    host_policy = isolation.get("parser_observed", {}) | isolation.get("acquisition_observed", {})
+    keys = {
+        "parser_memory", "parser_swap", "parser_tasks", "parser_cpu_quota", "parser_cpu_burst", "parser_oom_group",
+        "acquisition_memory", "acquisition_address_space", "acquisition_swap", "acquisition_tasks",
+        "acquisition_cpu_quota", "acquisition_descriptors",
+    }
+    report["host_observed_policy"] = host_policy
+    report["host_policy_checks_pass"] = isolation["pass"] and host_policy == {key: policy[key] for key in keys}
     if (
-        report["ruff_exit"] == report["ci_xml_gate_exit"] == 0 and report["frozen"]["pass"]
+        report["policy_comparison"] and report["host_policy_checks_pass"]
+        and report["ruff_exit"] == report["ci_xml_gate_exit"] == 0 and report["frozen"]["pass"]
         and all(result["pass"] for result in report["suites"].values())
-        and not _stdout("git", "status", "--porcelain") and _stdout("git", "rev-parse", "HEAD") == report["revision"]
     ):
         report["verdict"] = "PASS"
 
@@ -201,6 +297,8 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--uv", default="uv")
     args.add_argument("--run-id", required=True)
+    args.add_argument("--expected-revision", required=True)
+    args.add_argument("--expected-policy", required=True, type=Path)
     options = args.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", options.run_id):
         args.error("invalid frozen run ID")
@@ -209,7 +307,7 @@ def main():
         "ci_xml_gate_exit": None, "frozen": {"pass": False, "exit": None},
     }
     try:
-        _gate(report, options.uv, options.run_id)
+        _gate(report, options.uv, options.run_id, options.expected_revision, options.expected_policy)
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         report["gate_error"] = type(exc).__name__
     print(json.dumps(report, sort_keys=True, indent=2))

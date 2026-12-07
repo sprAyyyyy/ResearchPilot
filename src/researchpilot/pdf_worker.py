@@ -24,6 +24,7 @@ STOP_SECONDS = 1
 CLEANUP_SECONDS = 3
 SYSTEMD_RUN = "/usr/bin/systemd-run"
 SYSTEMCTL = "/usr/bin/systemctl"
+_CGROUP_FILESYSTEM = Path("/sys/fs/cgroup")
 PYTHON = "/usr/bin/python3.12"
 BOOTSTRAP = Path(__file__).with_name("_pdf_worker_bootstrap.py").resolve()
 WORKER_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": "/tmp", "PYTHONCOERCECLOCALE": "0"}
@@ -154,27 +155,62 @@ async def _discard(reader: asyncio.StreamReader) -> None:
         pass
 
 
+async def _unit_state(unit: str) -> tuple[bytes, bytes, bytes]:
+    code, raw = await _manager("show", "--property=ActiveState,ControlGroup,Job", unit)
+    fields = dict(line.split(b"=", 1) for line in raw.splitlines() if b"=" in line)
+    if code or len(raw.splitlines()) != 3 or fields.keys() != {b"ActiveState", b"ControlGroup", b"Job"}:
+        raise PDFContainmentError("worker_cleanup_unverified")
+    return fields[b"ActiveState"], fields[b"ControlGroup"], fields[b"Job"]
+
+
 async def _terminal_unit(execution: Execution, process: asyncio.subprocess.Process) -> None:
     unit = execution.unit
     root = Path(_control_env()["XDG_RUNTIME_DIR"]) / unit.removesuffix(".service")
-    # A loaded unique unit acknowledges the submitted StartTransientUnit. A successful
-    # --wait client proves completion even if systemd already collected the unit.
-    acknowledged = False
-    while True:
+    # Await acknowledgment of the unique start or successful --wait completion.
+    while process.returncode != 0:
         code, load = await _manager("show", "--property=LoadState", unit)
-        acknowledged |= code == 0 and load.strip() == b"LoadState=loaded"
-        if acknowledged or process.returncode == 0:
-            await _manager("stop", unit)
-            code, state = await _manager("show", "--property=ActiveState,ControlGroup,Job", unit)
-            if code == 0 and not root.exists():
-                properties = set(state.splitlines())
-                no_resources = {b"ControlGroup=", b"Job="}
-                if properties == no_resources | {b"ActiveState=inactive"}:
-                    return
-                if properties == no_resources | {b"ActiveState=failed"}:
-                    # A failed transient unit is deliberately retained to acknowledge fast failures.
-                    await _manager("reset-failed", unit)
+        if code or load.strip() not in (b"LoadState=loaded", b"LoadState=not-found"):
+            raise PDFContainmentError("worker_cleanup_unverified")
+        if load.strip() == b"LoadState=loaded":
+            break
         await asyncio.sleep(0.025)
+
+    _, initial_group, _ = await _unit_state(unit)
+    stopped, _ = await _manager("stop", unit)
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+    # The asyncio child watcher reaps the client before setting returncode.
+    # Process.wait may additionally wait for the unit's inherited pipes.
+    while process.returncode is None:
+        await asyncio.sleep(0.02)
+
+    final_stop, _ = await _manager("stop", unit)
+    await process.wait()
+    state, final_group, job = await _unit_state(unit)
+    if final_stop:
+        # An absent unit can make stop fail after an earlier successful manager
+        # barrier or a successful --wait client. Require both absence and proof.
+        code, load = await _manager("show", "--property=LoadState", unit)
+        if code or load.strip() != b"LoadState=not-found" or (stopped and process.returncode != 0):
+            raise PDFContainmentError("worker_cleanup_unverified")
+    if state == b"failed" and not final_group and not job:
+        reset, _ = await _manager("reset-failed", unit)
+        if reset:
+            raise PDFContainmentError("worker_cleanup_unverified")
+        state, final_group, job = await _unit_state(unit)
+    if state != b"inactive" or final_group or job or os.path.lexists(root):
+        raise PDFContainmentError("worker_cleanup_unverified")
+    if initial_group:
+        group = Path(os.fsdecode(initial_group))
+        if not group.is_absolute() or ".." in group.parts or group.name != unit:
+            raise PDFContainmentError("worker_cleanup_unverified")
+        try:
+            (_CGROUP_FILESYSTEM / group.relative_to("/")).stat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise PDFContainmentError("worker_cleanup_unverified")
 
 
 async def _reclaim(execution: Execution, launcher: asyncio.Task, tasks: list[asyncio.Task]) -> None:
@@ -193,7 +229,6 @@ async def _reclaim(execution: Execution, launcher: asyncio.Task, tasks: list[asy
                     if process.returncode is None:
                         with suppress(ProcessLookupError):
                             process.kill()
-                await process.wait()
         execution.settle()
     except (TimeoutError, OSError, ExceptionGroup):
         raise PDFContainmentError("worker_cleanup_unverified") from None
@@ -241,25 +276,26 @@ async def _execute(
 ) -> bytes:
     active_until = deadline - CLEANUP_SECONDS
     try:
+        execution = Execution(unit)
+    except (OSError, ValueError):
+        raise PDFContainmentError("worker_ownership_unavailable") from None
+    try:
         async with asyncio.timeout_at(active_until):
             code, _ = await _manager("show", "--property=Version")
         if code:
             raise PDFError("worker_isolation_unavailable")
-    except OSError:
-        raise PDFError("worker_isolation_unavailable") from None
-    except TimeoutError:
-        raise PDFError("parse_timeout") from None
-
-    try:
-        execution = Execution(unit)
-    except (OSError, ValueError):
-        raise PDFContainmentError("worker_ownership_unavailable") from None
-    if monotonic() >= active_until:
+        if monotonic() >= active_until:
+            raise PDFError("parse_timeout")
+    except BaseException as exc:
         try:
             execution.settle()
         finally:
             execution.close()
-        raise PDFError("parse_timeout")
+        if isinstance(exc, TimeoutError):
+            raise PDFError("parse_timeout") from None
+        if isinstance(exc, OSError):
+            raise PDFError("worker_isolation_unavailable") from None
+        raise
     launcher = asyncio.create_task(asyncio.create_subprocess_exec(
         *command, env=_control_env(), close_fds=True, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,

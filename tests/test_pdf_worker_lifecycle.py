@@ -81,7 +81,7 @@ class _Backend:
                 return 1, b""
             self.active = False
             return 0, b""
-        return 0, (b"ActiveState=active\nControlGroup=/fixture\nJob=1\n" if self.active
+        return 0, ((f"ActiveState=active\nControlGroup=/fixture/{args[-1]}\nJob=1\n").encode() if self.active
                    else b"ActiveState=inactive\nControlGroup=\nJob=\n")
 
 
@@ -243,14 +243,12 @@ else:
 def test_l10_verified_boot_change_allows_new_identity(gate, monkeypatch):
     first = ownership.Execution("researchpilot-pdf-" + "a" * 32 + ".service")
     first.close()
-    previous_boot = json.loads(gate.read_text())["boot"]
-    monkeypatch.setattr(ownership, "_boot_id", lambda: str(int(previous_boot[0], 16) ^ 1) + previous_boot[1:])
-    second = ownership.Execution("researchpilot-pdf-" + "b" * 32 + ".service")
-    try:
-        assert json.loads(gate.read_text())["unit"] == second.unit
-        second.settle()
-    finally:
-        second.close()
+    saved = gate.read_bytes()
+    previous_boot = json.loads(saved)["boot"]
+    monkeypatch.setattr(ownership, "_boot_id", lambda: ("a" if previous_boot[0] != "a" else "b") + previous_boot[1:])
+    with pytest.raises(worker.PDFContainmentError, match="worker_cleanup_unverified"):
+        ownership.Execution("researchpilot-pdf-" + "b" * 32 + ".service")
+    assert gate.read_bytes() == saved
 
 
 def test_i01_i02_trusted_helper_reads_once_and_hashes_same_bytes(tmp_path, monkeypatch):
