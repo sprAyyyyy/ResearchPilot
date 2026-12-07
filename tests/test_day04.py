@@ -1163,7 +1163,9 @@ def _evidence_first_application(monkeypatch, tmp_path, incident=None, *, epoch_r
     any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
     reason="requires the full application profile",
 )
-@pytest.mark.parametrize("scenario", ["abstract", "method", "priority", "rejected", "stale", "live_provider"])
+@pytest.mark.parametrize(
+    "scenario", ["abstract", "method", "priority", "rejected", "stale", "live_provider", "input_failed", "cleanup_failed"],
+)
 def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective_incident, scenario):
     from contextlib import closing
     from hashlib import sha256
@@ -1188,13 +1190,15 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
         "rejected": "How does academic retrieval break score ties?",
         "live_provider": "What topic does the fictional research evaluate?",
         "stale": "How does academic retrieval break score ties?",
+        "input_failed": "How does academic retrieval break score ties?",
+        "cleanup_failed": "How does academic retrieval break score ties?",
     }[scenario]
     pages = pdf_bytes(("Academic retrieval is evaluated.", "Academic retrieval breaks score ties using an earlier checksum."))
     rights = FullTextAccess("authorized_local", usage="permitted", redistribution="permitted", license="CC0-1.0")
     _, revision, build_access, _ = prospective_incident
     template = build_access()
     observations = {}
-    for mixed in ((True,) if scenario in ("rejected", "stale", "live_provider") else (False, True)):
+    for mixed in ((True,) if scenario in ("rejected", "stale", "live_provider", "input_failed", "cleanup_failed") else (False, True)):
         root = tmp_path / ("mixed" if mixed else "abstract")
         root.mkdir(mode=0o700)
         journal = root / "epoch.sqlite3"
@@ -1215,7 +1219,9 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
             bindings = (*rejected, *bindings)
         config = AcademicMixedEvidence(
             bindings if mixed else bindings[:1], authorized=True, trusted_offline_fixtures=True,
-            isolated_fixture_worker=os.getenv("RESEARCHPILOT_TEST_ISOLATED_PDF") == "1",
+            isolated_fixture_worker=(
+                os.getenv("RESEARCHPILOT_TEST_ISOLATED_PDF") == "1" or scenario in ("input_failed", "cleanup_failed")
+            ),
         )
         approval = epoch.EpochApproval(
             "C", question, revision, True, True, epoch.pacific_today(), epoch.pacific_today(), epoch.pacific_today(),
@@ -1249,6 +1255,15 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
         peer = root / "requests"
         monkeypatch.setenv("OPENALEX_API_KEY", "mock-key")
         monkeypatch.setenv("OPENAI_API_KEY", "synthetic-model-key")
+        if scenario in ("input_failed", "cleanup_failed"):
+            from researchpilot import pdf_worker
+
+            async def acquire(*args):
+                if scenario == "cleanup_failed":
+                    raise pdf_worker.PDFContainmentError("worker_cleanup_unverified")
+                raise pdf_worker.PDFError("inaccessible_pdf")
+
+            monkeypatch.setattr(pdf_worker, "_acquire", acquire)
         searches = []
         stores = []
 
@@ -1327,7 +1342,7 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
                 asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
             assert not epoch.epoch_status(journal)["admissions"]
             service._academic_mixed = config
-        if scenario == "stale":
+        if scenario in ("stale", "cleanup_failed"):
             from researchpilot.research_graph import AcademicEvidenceInvalid
 
             with pytest.raises(AcademicEvidenceInvalid):
@@ -1349,6 +1364,9 @@ def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective
         assert any(event.method == "connect" and event.status == "ok" for event in stored.protocol_trace)
         assert report.execution["academic_http_accounting"]["http_attempts"] == len(peer.read_text().splitlines())
         assert len(imports) == (2 if scenario == "rejected" else int(mixed and scenario != "abstract"))
+        if scenario == "input_failed":
+            assert [item["outcome"] for item in imports] == ["rejected"]
+            assert report.evidence and not any(item.pdf for item in report.evidence)
         if scenario == "rejected":
             assert all(item["outcome"] == "rejected" for item in imports)
             assert not any(e.pdf for e in report.evidence)

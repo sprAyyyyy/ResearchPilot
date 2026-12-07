@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest
 
 from researchpilot import pdf_worker as worker
+from researchpilot import _pdf_worker_ownership as ownership
 from researchpilot.academic_evidence import AcademicLocalPDF
 from researchpilot.documents import LocalPDFBinding
 from researchpilot.embeddings import FakeEmbedding
@@ -316,3 +317,60 @@ def test_c20_failed_parse_keeps_existing_ledger_unchanged(tmp_path):
         assert store.corpus_revision((paper.paper_id,)) == before
     finally:
         store.close()
+
+
+def test_i04_real_input_watchdog_and_manager_reap(tmp_path, monkeypatch):
+    """Run a harmless blocked trusted acquisition under the real transient-unit policy."""
+    probe = tmp_path / "blocked_input.py"
+    module = str(worker.INPUT_HELPER.parents[1])
+    probe.write_text(
+        "import signal, sys\n"
+        f"sys.path.insert(0, {module!r})\n"
+        "from researchpilot import _pdf_input\n"
+        "def wait(directory, *_):\n"
+        "    (directory / 'acquisition-started').touch()\n"
+        "    signal.pause()\n"
+        "_pdf_input._read_pdf = wait\n"
+        "_pdf_input.main(*sys.argv[1:])\n"
+    )
+    monkeypatch.setattr(worker, "INPUT_HELPER", probe)
+
+    async def no_parser(*args, **kwargs):
+        pytest.fail("Parser launched after input deadline")
+
+    monkeypatch.setattr(worker, "_run_worker", no_parser)
+    started = monotonic()
+    with pytest.raises(PDFError, match="parse_timeout|worker_failed"):
+        asyncio.run(worker.parse_isolated_pdf(
+            tmp_path, "fictional.pdf", PDFLimits(seconds=5), expected_sha256=_digest(b"%PDF-"),
+        ))
+    assert (tmp_path / "acquisition-started").exists()
+    assert monotonic() - started < 5
+    assert not (ownership.state_directory() / "unresolved.json").exists()
+
+
+def test_l13_real_manager_expires_unit_without_host_stop(tmp_path, monkeypatch):
+    """Observe the manager's runtime backstop before asking it to clean up."""
+    probe = tmp_path / "runtime_backstop.py"
+    marker = tmp_path / "started"
+    probe.write_text(f"from pathlib import Path\nfrom time import sleep\nPath({str(marker)!r}).touch()\nsleep(20)\n")
+    monkeypatch.setattr(worker, "INPUT_HELPER", probe)
+
+    async def run():
+        unit = worker._new_unit()
+        command = worker._input_args(unit, monotonic() + 0.75)
+        execution = ownership.Execution(unit)
+        launcher = asyncio.create_task(asyncio.create_subprocess_exec(
+            *command, env=worker._control_env(), close_fds=True, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        ))
+        try:
+            async with asyncio.timeout(4):
+                process = await asyncio.shield(launcher)
+                assert await process.wait() != 0
+                code, result = await worker._manager("show", "--property=Result", unit)
+                assert code == 0 and result.strip() == b"Result=timeout"
+                assert marker.is_file()
+        finally:
+            await worker._finish(execution, launcher, [], monotonic() + 5)
+    asyncio.run(run())

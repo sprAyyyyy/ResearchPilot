@@ -11,8 +11,8 @@ from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
-from .full_text import MAX_CHARS, PDFError, PDFLimits, PDFPage, ParsedPDF, _pdf_identity, _read_pdf, page_text_sha256
-from .local_work import local_work
+from ._pdf_worker_ownership import Execution, PDFContainmentError
+from .full_text import MAX_CHARS, PDFError, PDFLimits, PDFPage, ParsedPDF, _pdf_identity, page_text_sha256
 
 VERSION = 1
 HEADER = struct.Struct("!BIIIQ32s")
@@ -29,8 +29,14 @@ BOOTSTRAP = Path(__file__).with_name("_pdf_worker_bootstrap.py").resolve()
 WORKER_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "TMPDIR": "/tmp", "PYTHONCOERCECLOCALE": "0"}
 
 
-class PDFContainmentError(RuntimeError):
-    """The host could not confirm that the worker's containment unit was reclaimed."""
+INPUT_HELPER = BOOTSTRAP.with_name("_pdf_input.py")
+INPUT_MEMORY = 64 * 1024 * 1024
+INPUT_REQUEST_LIMIT = 32768
+_INPUT_ERRORS = frozenset({
+    b"invalid_path", b"invalid_directory", b"inaccessible_pdf", b"invalid_file_type",
+    b"pdf_size_limit", b"invalid_pdf_header", b"pdf_identity_mismatch", b"parse_timeout",
+})
+_OWNED_RECLAMATIONS: set[asyncio.Task] = set()
 
 
 def _control_env() -> dict[str, str]:
@@ -70,23 +76,35 @@ def _decode_result(raw: bytes, digest: str, limits: PDFLimits) -> ParsedPDF:
         raise PDFError("invalid_worker_result") from None
 
 
-def _launch_args(unit: str, active_until: float, probe: str = "") -> list[str]:
+def _unit_args(unit: str, active_until: float, memory: int, tasks: int) -> list[str]:
     runtime = active_until - monotonic()
     if runtime <= 0:
         raise PDFError("parse_timeout")
     return [
-        SYSTEMD_RUN, "--user", "--quiet", "--service-type=exec", "--pipe", "--wait", "--collect",
+        SYSTEMD_RUN, "--user", "--quiet", "--service-type=exec", "--pipe", "--wait",
         f"--unit={unit}", "-p", f"RuntimeDirectory={unit.removesuffix('.service')}",
         "-p", "RuntimeDirectoryMode=0700", "-p", "WorkingDirectory=/",
         "-p", "UnsetEnvironment=OPENAI_API_KEY OPENALEX_API_KEY LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT",
-        "-p", f"MemoryMax={MEMORY}", "-p", "MemorySwapMax=0",
-        "-p", f"LimitAS={MEMORY}", "-p", "LimitCORE=0",
-        "-p", f"TasksMax={TASKS}", "-p", "CPUQuota=100%", "-p", "CPUQuotaPeriodSec=100ms",
+        "-p", f"MemoryMax={memory}", "-p", "MemorySwapMax=0", "-p", f"LimitAS={memory}", "-p", "LimitCORE=0",
+        "-p", f"TasksMax={tasks}", "-p", "CPUQuota=100%", "-p", "CPUQuotaPeriodSec=100ms",
         "-p", "NoNewPrivileges=yes", "-p", "OOMPolicy=kill", "-p", "KillMode=control-group",
-        "-p", f"TimeoutStopSec={STOP_SECONDS}s",
-        "-p", f"RuntimeMaxSec={runtime:.6f}s",
+        "-p", f"TimeoutStopSec={STOP_SECONDS}s", "-p", f"RuntimeMaxSec={runtime:.6f}s",
+    ]
+
+
+def _launch_args(unit: str, active_until: float, probe: str = "") -> list[str]:
+    return [
+        *_unit_args(unit, active_until, MEMORY, TASKS),
         "/usr/bin/env", "-i", *(f"{name}={value}" for name, value in WORKER_ENV.items()),
         PYTHON, "-I", "-S", "-B", str(BOOTSTRAP), unit, str(os.getuid()), str(os.getgid()), str(active_until), probe,
+    ]
+
+
+def _input_args(unit: str, until: float) -> list[str]:
+    return [
+        *_unit_args(unit, until, INPUT_MEMORY, 1), "-p", "LimitNOFILE=32",
+        "/usr/bin/env", "-i", "LC_ALL=C",
+        PYTHON, "-I", "-S", "-B", str(INPUT_HELPER), unit, str(until),
     ]
 
 
@@ -136,25 +154,77 @@ async def _discard(reader: asyncio.StreamReader) -> None:
         pass
 
 
-async def _reclaim(unit: str, launcher: asyncio.Task, tasks: list[asyncio.Task], deadline: float) -> None:
-    async with asyncio.timeout_at(deadline):
-        await asyncio.gather(*tasks, return_exceptions=True)
-        process = await asyncio.shield(launcher)
-        if process.stdin is not None:
-            process.stdin.close()
-        try:
-            # Stop even when systemd-run has exited. The manager owns the unit independently of its client.
+async def _terminal_unit(execution: Execution, process: asyncio.subprocess.Process) -> None:
+    unit = execution.unit
+    root = Path(_control_env()["XDG_RUNTIME_DIR"]) / unit.removesuffix(".service")
+    # A loaded unique unit acknowledges the submitted StartTransientUnit. A successful
+    # --wait client proves completion even if systemd already collected the unit.
+    acknowledged = False
+    while True:
+        code, load = await _manager("show", "--property=LoadState", unit)
+        acknowledged |= code == 0 and load.strip() == b"LoadState=loaded"
+        if acknowledged or process.returncode == 0:
             await _manager("stop", unit)
-            code, state = await _manager("show", "--property=ActiveState,ControlGroup", unit)
-            root = Path(_control_env()["XDG_RUNTIME_DIR"]) / unit.removesuffix(".service")
-            if code or set(state.splitlines()) != {b"ActiveState=inactive", b"ControlGroup="} or root.exists():
-                raise PDFContainmentError("worker_cleanup_unverified")
-        finally:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-            # The readers may be paused after an overflow. Drain the finite pipe tail after stopping.
-            await asyncio.gather(_discard(process.stdout), _discard(process.stderr), process.wait())
+            code, state = await _manager("show", "--property=ActiveState,ControlGroup,Job", unit)
+            if code == 0 and not root.exists():
+                properties = set(state.splitlines())
+                no_resources = {b"ControlGroup=", b"Job="}
+                if properties == no_resources | {b"ActiveState=inactive"}:
+                    return
+                if properties == no_resources | {b"ActiveState=failed"}:
+                    # A failed transient unit is deliberately retained to acknowledge fast failures.
+                    await _manager("reset-failed", unit)
+        await asyncio.sleep(0.025)
+
+
+async def _reclaim(execution: Execution, launcher: asyncio.Task, tasks: list[asyncio.Task]) -> None:
+    try:
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # This wait can outlive the caller. The lease and durable record remain owned.
+        process = await asyncio.shield(launcher)
+        process.stdin.close()
+        async with asyncio.timeout(CLEANUP_SECONDS):
+            async with asyncio.TaskGroup() as drain:
+                drain.create_task(_discard(process.stdout))
+                drain.create_task(_discard(process.stderr))
+                try:
+                    await _terminal_unit(execution, process)
+                finally:
+                    if process.returncode is None:
+                        with suppress(ProcessLookupError):
+                            process.kill()
+                await process.wait()
+        execution.settle()
+    except (TimeoutError, OSError, ExceptionGroup):
+        raise PDFContainmentError("worker_cleanup_unverified") from None
+    finally:
+        execution.close()
+
+
+def _finished_reclamation(task: asyncio.Task) -> None:
+    _OWNED_RECLAMATIONS.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+async def _finish(execution: Execution, launcher: asyncio.Task, tasks: list[asyncio.Task], deadline: float) -> None:
+    for task in tasks:
+        task.cancel()
+    cleanup = asyncio.create_task(_reclaim(execution, launcher, tasks))
+    _OWNED_RECLAMATIONS.add(cleanup)
+    cleanup.add_done_callback(_finished_reclamation)
+    cancellation = None
+    while not cleanup.done():
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise PDFContainmentError("worker_cleanup_unverified")
+        try:
+            await asyncio.wait({cleanup}, timeout=remaining)
+        except asyncio.CancelledError as exc:
+            cancellation = exc
+    cleanup.result()
+    if cancellation is not None:
+        raise cancellation
 
 
 async def _wait_for_success(process: asyncio.subprocess.Process) -> None:
@@ -166,14 +236,10 @@ async def _wait_for_success(process: asyncio.subprocess.Process) -> None:
         raise PDFError("worker_failed")
 
 
-async def _run_worker(data: bytes, digest: str, limits: PDFLimits, deadline: float, *, probe: str = "") -> bytes:
-    if sys.platform != "linux" or os.uname().machine != "x86_64" or os.getuid() == 0:
-        raise PDFError("worker_isolation_unavailable")
+async def _execute(
+    unit: str, command: list[str], deadline: float, output_limit: int, header: bytes = b"", data: bytes = b"",
+) -> bytes:
     active_until = deadline - CLEANUP_SECONDS
-    unit = f"researchpilot-pdf-{uuid4().hex}.service"
-    command = _launch_args(unit, active_until, probe)
-    header = HEADER.pack(VERSION, len(data), limits.pages, limits.characters,
-                         int(active_until * 1_000_000_000), bytes.fromhex(digest))
     try:
         async with asyncio.timeout_at(active_until):
             code, _ = await _manager("show", "--property=Version")
@@ -183,18 +249,28 @@ async def _run_worker(data: bytes, digest: str, limits: PDFLimits, deadline: flo
         raise PDFError("worker_isolation_unavailable") from None
     except TimeoutError:
         raise PDFError("parse_timeout") from None
+
+    try:
+        execution = Execution(unit)
+    except (OSError, ValueError):
+        raise PDFContainmentError("worker_ownership_unavailable") from None
+    if monotonic() >= active_until:
+        try:
+            execution.settle()
+        finally:
+            execution.close()
+        raise PDFError("parse_timeout")
     launcher = asyncio.create_task(asyncio.create_subprocess_exec(
         *command, env=_control_env(), close_fds=True, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     ))
     tasks = []
-    cancellation = None
     try:
         async with asyncio.timeout_at(active_until):
             process = await asyncio.shield(launcher)
             tasks = [
                 asyncio.create_task(_transmit(process.stdin, header, data)),
-                asyncio.create_task(_capture(process.stdout, MAX_RESULT)),
+                asyncio.create_task(_capture(process.stdout, output_limit)),
                 asyncio.create_task(_capture(process.stderr, 8192)),
                 asyncio.create_task(_wait_for_success(process)),
             ]
@@ -204,26 +280,42 @@ async def _run_worker(data: bytes, digest: str, limits: PDFLimits, deadline: flo
     except OSError:
         raise PDFError("worker_isolation_unavailable") from None
     finally:
-        for task in tasks:
-            task.cancel()
-        cleanup = asyncio.create_task(_reclaim(unit, launcher, tasks, deadline))
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError as exc:
-                cancellation = exc
-            except (OSError, TimeoutError):
-                break
-        try:
-            cleanup.result()
-        except OSError:
-            if not launcher.done() or not isinstance(launcher.exception(), OSError):
-                raise PDFContainmentError("worker_cleanup_unverified") from None
-        except TimeoutError:
-            raise PDFContainmentError("worker_cleanup_unverified") from None
-        if cancellation is not None:
-            raise cancellation
+        await _finish(execution, launcher, tasks, deadline)
     return result
+
+
+def _new_unit() -> str:
+    if sys.platform != "linux" or os.uname().machine != "x86_64" or os.getuid() == 0:
+        raise PDFError("worker_isolation_unavailable")
+    return f"researchpilot-pdf-{uuid4().hex}.service"
+
+
+async def _run_worker(data: bytes, digest: str, limits: PDFLimits, deadline: float, *, probe: str = "") -> bytes:
+    active_until = deadline - CLEANUP_SECONDS
+    unit = _new_unit()
+    command = _launch_args(unit, active_until, probe)
+    header = HEADER.pack(VERSION, len(data), limits.pages, limits.characters,
+                         int(active_until * 1_000_000_000), bytes.fromhex(digest))
+    return await _execute(unit, command, deadline, MAX_RESULT, header, data)
+
+
+async def _acquire(directory: Path, filename: str, size: int, expected: str, deadline: float) -> bytes:
+    unit = _new_unit()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise PDFError("pdf_identity_mismatch")
+    request = json.dumps([str(directory), filename, size, expected]).encode("ascii")
+    if len(request) > INPUT_REQUEST_LIMIT:
+        raise PDFError("invalid_path")
+    command = _input_args(unit, deadline - CLEANUP_SECONDS)
+    result = await _execute(unit, command, deadline, size + 33, request)
+    if result[:1] == b"E" and result[1:] in _INPUT_ERRORS:
+        raise PDFError(result[1:].decode("ascii"))
+    if (
+        result[:1] != b"D" or len(result) <= 33 or result[1:33].hex() != expected
+        or result[33:38] != b"%PDF-"
+    ):
+        raise PDFError("invalid_worker_input")
+    return result[33:]
 
 
 async def parse_isolated_pdf(
@@ -233,7 +325,7 @@ async def parse_isolated_pdf(
     """Read the approved bytes once and admit only a complete, bounded worker result."""
     latest = monotonic() + limits.seconds
     deadline = latest if deadline is None else min(latest, deadline)
-    data = await local_work(_read_pdf, directory, filename, limits.bytes)
+    data = await _acquire(directory, filename, limits.bytes, expected_sha256, deadline)
     digest = _pdf_identity(data, expected_sha256)
     result = _decode_result(await _run_worker(data, digest, limits, deadline), digest, limits)
     if monotonic() >= deadline:
