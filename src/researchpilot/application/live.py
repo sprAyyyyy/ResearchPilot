@@ -211,11 +211,17 @@ def _epoch(args) -> None:
     from .epoch import PRODUCTION_JOURNAL
 
     journal = PRODUCTION_JOURNAL
+    if args.epoch_mixed_evidence and not (args.provision_epoch or args.run_epoch):
+        raise AcademicUnavailable("academic_mixed_evidence_approval_required")
+    if args.epoch_mixed_evidence and args.run_epoch:
+        # The offline fixture adapter is deliberately unavailable through the operator CLI.
+        raise AcademicUnavailable("academic_pdf_parser_isolation_unverified")
     if args.second_run_approved or (args.question is not None and not args.run_epoch):
         raise AcademicUnavailable("academic_authorization_invalid")
     if args.provision_epoch:
         provision_epoch(journal, _verify_revision(),
-                        approved=os.environ.get("RESEARCHPILOT_EPOCH_PROVISION_APPROVED") == "true")
+                        approved=os.environ.get("RESEARCHPILOT_EPOCH_PROVISION_APPROVED") == "true",
+                        mixed_evidence=args.epoch_mixed_evidence)
         return
     if (
         journal.resolve() != journal or not journal.is_file() or journal.stat().st_mode & 0o077
@@ -263,6 +269,7 @@ def main() -> None:
     action.add_argument("--record-epoch-review", type=Path)
     action.add_argument("--bind-epoch-blind-question")
     action.add_argument("--run-epoch", choices=("A2", "B", "C"))
+    parser.add_argument("--epoch-mixed-evidence", action="store_true")
     parser.add_argument("--question")
     parser.add_argument("--second-run-approved", action="store_true")
     parser.add_argument("--accept-estimated-billing", action="store_true")
@@ -275,6 +282,8 @@ def main() -> None:
         ):
             _epoch(args)
             return
+        if args.epoch_mixed_evidence:
+            raise AcademicUnavailable("academic_mixed_evidence_approval_required")
         journal = Path(os.environ["RESEARCHPILOT_LIVE_JOURNAL"])
         if args.provision_experiments or args.experiment_status or args.bind_blind_question is not None or args.run_experiment:
             _prospective(args, journal)

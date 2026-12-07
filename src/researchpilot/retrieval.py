@@ -267,7 +267,10 @@ class ChromaEvidenceStore:
                 db.execute("DELETE FROM sources WHERE collection = ? AND paper_id = ?",
                            (self.collection_name, paper.paper_id))
             if self._full_text and (not source or not chunks or not evidence_in_scope(source.year, source.is_retracted, None, None) or (
-                existing is not None and (existing[0].title, existing[0].doi) != (source.title, source.doi)
+                existing is not None and (
+                    (existing[0].title, existing[0].doi) != (source.title, source.doi)
+                    or (self.corpus == "academic" and existing[0].document_id != source.document_id)
+                )
             )):
                 db.execute("DELETE FROM full_documents WHERE collection = ? AND paper_id = ?",
                            (self.collection_name, paper.paper_id))

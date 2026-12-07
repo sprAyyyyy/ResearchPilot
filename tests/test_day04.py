@@ -1230,3 +1230,191 @@ def _evidence_first_application(monkeypatch, tmp_path, incident=None, *, epoch_r
         _export_result(tmp_path, stored)
         assert json.loads((tmp_path / "report.json").read_text())["status"] == "complete"
         assert (tmp_path / "report.md").stat().st_size > 0
+
+
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "fastapi", "langgraph")),
+    reason="requires the full application profile",
+)
+@pytest.mark.parametrize("scenario", ["abstract", "method", "priority", "rejected", "stale"])
+def test_controlled_academic_mixed_comparison(monkeypatch, tmp_path, prospective_incident, scenario):
+    from contextlib import closing
+    from hashlib import sha256
+    import os
+    import sqlite3
+
+    import httpx
+
+    from researchpilot.academic_evidence import AcademicLocalPDF, AcademicMixedEvidence
+    from researchpilot.application import epoch, live
+    from researchpilot.application.academic import APPROVED_MODEL, AcademicUnavailable
+    from researchpilot.application.service import ResearchService
+    from researchpilot.documents import LocalPDFBinding
+    from researchpilot.embeddings import MiniLMEmbedding
+    from researchpilot.full_text import FullTextAccess
+    from tests.test_day07k import pdf_bytes
+
+    question = {
+        "abstract": "What topic does the fictional research evaluate?",
+        "method": "How does academic retrieval break score ties?",
+        "priority": "Which original paper introduced academic retrieval?",
+        "rejected": "How does academic retrieval break score ties?",
+        "stale": "How does academic retrieval break score ties?",
+    }[scenario]
+    pages = pdf_bytes(("Academic retrieval is evaluated.", "Academic retrieval breaks score ties using an earlier checksum."))
+    rights = FullTextAccess("authorized_local", usage="permitted", redistribution="permitted", license="CC0-1.0")
+    _, revision, build_access, _ = prospective_incident
+    template = build_access()
+    observations = {}
+    for mixed in ((True,) if scenario in ("rejected", "stale") else (False, True)):
+        root = tmp_path / ("mixed" if mixed else "abstract")
+        root.mkdir(mode=0o700)
+        journal = root / "epoch.sqlite3"
+        epoch.provision_epoch(journal, revision, approved=True, mixed_evidence=True)
+        epoch.bind_epoch_blind(journal, revision, question, approved=True)
+        output = root / "out"
+        output.mkdir(mode=0o700)
+        pdf = root / "private-fixture-name.pdf"
+        pdf.write_bytes(pages)
+        bindings = tuple(AcademicLocalPDF(root, pdf.name, LocalPDFBinding(
+            paper_id, "academic", "Mock academic metadata", None, "first", pdf.name, "fixture", sha256(pages).hexdigest(), rights,
+        ), "fixture-private-rights-proof", cloud_excerpt_approved=True) for paper_id in ("openalex:W999", "openalex:W123"))
+        if scenario == "rejected":
+            present = bindings[1]
+            rejected = tuple(replace(present, binding=replace(
+                present.binding, slot=slot, expected_pdf_sha256="a" * 64,
+            )) for slot in ("bad-one", "bad-two"))
+            bindings = (*rejected, *bindings)
+        config = AcademicMixedEvidence(
+            bindings if mixed else bindings[:1], authorized=True, trusted_offline_fixtures=True,
+        )
+        approval = epoch.EpochApproval(
+            "C", question, revision, True, True, epoch.pacific_today(), epoch.pacific_today(), epoch.pacific_today(),
+            mixed_evidence_approved=True, mixed_binding_sha256=config.binding_sha256,
+        )
+        access = epoch.EpochAccess(
+            template.settings, template.cache_dir, journal=journal, execution=approval,
+            price=template.approval.price, quota_verified_on=template.approval.openalex_quota_verified_on,
+            billing=template.approval.billing, accounting_path=output / "academic-http.log",
+        )
+        peer = _start_academic_peer(monkeypatch, root, "review_experimental", epoch_journal=journal)
+        searches = []
+        stores = []
+
+        def store_factory(*args, **kwargs):
+            store = ChromaEvidenceStore(*args, **kwargs)
+            stores.append(store)
+            return store
+
+        def respond(request):
+            body = json.loads(request.content)
+            assert str(root) not in str(body) and pdf.name not in str(body)
+            assert "fixture-private-rights-proof" not in str(body) and "openalex:W999" not in str(body)
+            assert str(request.url) == "https://api.openai.com/v1/chat/completions"
+            with closing(sqlite3.connect(journal)) as db:
+                assert db.execute("SELECT status,reserved_usd FROM prospective_run").fetchone() == ("unresolved", "3.710592")
+                assert db.execute("SELECT status FROM attempt_audit ORDER BY ordinal DESC LIMIT 1").fetchone() == ("unresolved",)
+            name = body.get("response_format", {}).get("json_schema", {}).get("name")
+            context = json.loads(body["messages"][-1]["content"])
+            evidence = context.get("evidence", [])
+            page = next((item for item in evidence if item.get("physical_page") == 2 and "checksum" in item["excerpt"]), None)
+            supported = scenario == "abstract" or (scenario == "method" and page is not None)
+            ids = [obj["id"] for obj in context.get("objectives", ())] if name is not None else []
+            message = {"role": "assistant"}
+            finish = "stop"
+            if name is None:
+                searches.append("academic retrieval")
+                message.update(content=None, tool_calls=[{
+                    "id": f"search-{len(searches)}", "type": "function",
+                    "function": {"name": SEARCH, "arguments": json.dumps({"query": searches[-1], "limit": 1})},
+                }])
+                finish = "tool_calls"
+            elif name == "research_plan":
+                message["content"] = json.dumps({"objectives": ["Identify academic retrieval evidence", "Assess the exact question"]})
+            elif name == "evidence_gaps":
+                message["content"] = json.dumps({"missing_objectives": [] if supported else ids, "conflicting_objectives": []})
+            elif name == "evidence_synthesis":
+                if scenario == "stale":
+                    assert page is not None
+                    stores[0].quarantine_paper("openalex:W123")
+                message["content"] = json.dumps({"draft": "Fictional claim." if supported else "Evidence is insufficient."})
+            else:
+                assert name == "research_assessment"
+                cited = page if scenario == "method" and page else evidence[0]
+                message["content"] = json.dumps({"claims": [{
+                    "subquestion_id": objective, "text": cited["excerpt"].strip(), "evidence_ids": [cited["evidence_id"]],
+                    "assessment": "supported" if supported else "insufficient",
+                } for objective in ids]})
+            return httpx.Response(200, json={
+                "model": APPROVED_MODEL, "service_tier": "default",
+                "usage": {"prompt_tokens": 100, "completion_tokens": 25, "total_tokens": 125},
+                "choices": [{"finish_reason": finish, "message": message}],
+            })
+
+        genuine = os.getenv("RESEARCHPILOT_TEST_MIXED_MINILM_CACHE") if mixed and scenario == "method" else None
+        if genuine:
+            access.cache_dir = Path(genuine)
+        service = ResearchService(
+            academic=access, academic_mixed=config, store_factory=store_factory,
+            academic_provider_factory=lambda: MCPAcademicProvider("academic", accounting_path=access.accounting_path),
+            embedding_factory=MiniLMEmbedding if genuine else lambda _: FakeEmbedding(),
+            model_transport=httpx.MockTransport(respond),
+        )
+        with pytest.raises(AcademicUnavailable):
+            asyncio.run(service.research(ResearchRequest(question), "academic"))
+        if mixed:
+            service._academic_mixed = replace(config, authorized=False)
+            with pytest.raises(AcademicUnavailable, match="mixed_evidence_approval_required"):
+                asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
+            service._academic_mixed = replace(config, trusted_offline_fixtures=False)
+            with pytest.raises(AcademicUnavailable, match="parser_isolation_unverified"):
+                asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
+            service._academic_mixed = replace(config, bindings=tuple(reversed(config.bindings)))
+            with pytest.raises(AcademicUnavailable, match="mixed_evidence_approval_required"):
+                asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
+            assert not epoch.epoch_status(journal)["admissions"]
+            service._academic_mixed = config
+        if scenario == "stale":
+            from researchpilot.research_graph import AcademicEvidenceInvalid
+
+            with pytest.raises(AcademicEvidenceInvalid):
+                asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
+            assert not (output / "report.json").exists()
+            assert epoch.epoch_status(journal)["admissions"][0][2:] == ("failed", "service_failure", 1)
+            return
+        stored = asyncio.run(service.research(ResearchRequest(question), "academic", operator_run=True))
+        live._publish_epoch_result(output, stored, access)
+        report = stored.run.report
+        imports = [e.phase_detail["local_import"] for e in stored.run.trace if e.phase_detail and "local_import" in e.phase_detail]
+        assert all(item["paper_id"] == "openalex:W123" for item in imports)
+        assert all(e.paper_id == "openalex:W123" for e in report.evidence)
+        assert searches and peer.read_text().splitlines()[0] == "/rate-limit"
+        assert len(imports) == (2 if scenario == "rejected" else int(mixed and scenario != "abstract"))
+        if scenario == "rejected":
+            assert all(item["outcome"] == "rejected" for item in imports)
+            assert not any(e.pdf for e in report.evidence)
+        expected = "complete" if scenario == "abstract" or (mixed and scenario == "method") else "partial"
+        assert report.status == expected
+        if expected == "partial":
+            assert report.missing_subquestions and not report.findings
+        if mixed and scenario in ("method", "priority"):
+            assert any(e.pdf and e.pdf.physical_page == 2 and "checksum" in e.excerpt for e in report.evidence)
+        assert report.usage.model_calls <= 12 and report.usage.tool_calls <= 12
+        if genuine:
+            assert report.execution["embedding"] == {
+                "model": "sentence-transformers/all-MiniLM-L6-v2", "dimension": 384, "content_tokens": 254,
+                "revision": "c9745ed1d9f207416be6d2e6f8de32d1f16199bf",
+            }
+        with closing(sqlite3.connect(journal)) as db:
+            assert not epoch._integrity_problem(db)
+            assert db.execute("SELECT kind FROM epoch_evidence ORDER BY kind").fetchall() == [("http",), ("publication",)]
+            assert db.execute("SELECT COUNT(*) FROM attempt_audit").fetchone() == (report.execution["provider_attempts"],)
+        assert epoch.epoch_status(journal)["review_required"]
+        observations[mixed] = {
+            "status": report.status, "models": report.usage.model_calls, "tools": report.usage.tool_calls,
+            "http": report.execution["academic_http_accounting"]["http_attempts"],
+            "imports": len(imports), "evidence": len(report.evidence), "pages": sum(e.pdf is not None for e in report.evidence),
+            "missing": list(report.missing_subquestions), "termination": report.termination,
+            "publication": True, "embedding": report.execution["embedding"]["model"],
+        }
+    print(f"DAY07M2_COMPARISON {scenario} {json.dumps(observations, sort_keys=True)}")

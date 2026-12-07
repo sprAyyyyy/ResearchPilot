@@ -149,7 +149,9 @@ def full_text_pages(parent: SourceDocument, binding: LocalPDFBinding, pdf: Parse
         SourceDocument(
             stable_id("pdf-page", parent.paper_id, binding.slot, pdf.pdf_sha256, pdf.text_sha256,
                       PARSER, pdf.parser_version, NORMALIZATION, page.number),
-            parent.paper_id, parent.doi, parent.provider, binding.location, None, "full_text", binding.imported_at,
+            parent.paper_id, parent.doi, parent.provider,
+            parent.source_url if parent.corpus == "academic" else binding.location, None, "full_text",
+            None if parent.corpus == "academic" else binding.imported_at,
             sha256(page.text), binding.access.license, parent.corpus, page.text, parent.year, parent.is_retracted,
             parent.title, PDFLocator(page.number, pdf.pdf_sha256, pdf.text_sha256, PARSER, pdf.parser_version,
                                      NORMALIZATION, "local_import", binding.access),

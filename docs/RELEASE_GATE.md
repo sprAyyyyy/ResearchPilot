@@ -406,3 +406,10 @@ carries forward the repository-recorded historical estimates and has separate
 provisioning and generation gates. Production grant provisioning and real
 scientific execution remain pending.
 [Historical closure, proposed controls and scientific prerequisites](demo/day-07m/PROSPECTIVE_EPOCH.md)
+
+### Day 7M-2 mixed-evidence gate
+
+Controlled academic mixed-evidence wiring is tested offline. Real-document
+rights, parser isolation, production authorization and scientific validation
+remain pending. Keep the real mixed-evidence operator path blocked.
+[Readiness record](demo/day-07m/ACADEMIC_MIXED_EVIDENCE.md)

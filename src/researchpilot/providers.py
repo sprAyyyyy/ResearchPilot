@@ -80,6 +80,11 @@ def _encode_message(message: Message) -> dict:
             content["retrieval_eligibility"] = asdict(message.retrieval_eligibility)
         if message.retrieval is not None:
             content["retrieval"] = asdict(message.retrieval)
+            if message.retrieval.corpus == "academic":
+                for evidence in content["retrieval"]["evidence"]:
+                    if evidence.get("pdf") is not None:
+                        evidence["pdf"].pop("access")
+                        evidence.pop("license")
         return {
             "role": "tool",
             "tool_call_id": message.call_id,

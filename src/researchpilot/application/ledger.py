@@ -28,9 +28,13 @@ def verify_report(report: ResearchReport, request: ResearchRequest, store: Chrom
     ):
         raise InvalidReport("invalid_identity")
     objectives = tuple(item.id for item in report.plan)
-    if objectives and (not 2 <= len(objectives) <= 4 or objectives != tuple(
+    mixed = store is not None and store.corpus == "academic" and store.full_text_enabled
+    minimum, maximum = (1, 5) if mixed else (2, 4)
+    if objectives and (not minimum <= len(objectives) <= maximum or objectives != tuple(
         f"q{index}" for index in range(1, len(objectives) + 1)
     )):
+        raise InvalidReport("invalid_plan")
+    if mixed and objectives and report.plan[-1].objective != request.question:
         raise InvalidReport("invalid_plan")
     for item in report.plan:
         validate_text(item.objective, "Objective", 400)
@@ -43,15 +47,15 @@ def verify_report(report: ResearchReport, request: ResearchRequest, store: Chrom
         validate_paper_id(issue.paper_id, store.corpus)
     evidence_ids = _unique(tuple(item.evidence_id for item in report.evidence))
     _unique(tuple(item.chunk_id for item in report.evidence))
-    _unique(tuple(item.paper_id for item in report.references))
-    references = {item.paper_id: item for item in report.references}
-    if references.keys() != {item.paper_id for item in report.evidence}:
+    _unique(tuple((item.paper_id, item.access_level) for item in report.references))
+    references = {(item.paper_id, item.access_level): item for item in report.references}
+    if references.keys() != {(item.paper_id, item.access_level) for item in report.evidence}:
         raise InvalidReport("reference_membership")
     for ref in references.values():
         if store is None or not store.validate_source_title(ref.paper_id, ref.title):
             raise InvalidReport("invalid_reference_title")
     for item in report.evidence:
-        ref = references[item.paper_id]
+        ref = references[item.paper_id, item.access_level]
         if (
             store is None or item.paper_id in quarantined
             or not evidence_in_scope(item.year, item.is_retracted, request.year_from, request.year_to)
@@ -99,7 +103,8 @@ def verify_run_metrics(run: ResearchRun, request: ResearchRequest, settings: Set
     if any(type(value) is not int or not 0 <= value <= limit for value, limit in counters):
         raise InvalidReport("invalid_run_counters")
     evidence_sources = {item.paper_id for item in run.report.evidence}
-    if not max(len(run.report.references), len(evidence_sources)) <= run.selected_count <= run.candidate_count:
+    reference_sources = {item.paper_id for item in run.report.references}
+    if not max(len(reference_sources), len(evidence_sources)) <= run.selected_count <= run.candidate_count:
         raise InvalidReport("inconsistent_source_counts")
     if any(
         type(elapsed) not in (int, float) or not 0 <= elapsed < float("inf")
