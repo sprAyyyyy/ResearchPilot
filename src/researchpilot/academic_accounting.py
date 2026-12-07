@@ -1,6 +1,7 @@
 """Bounded, credential-free accounting shared with the owned MCP child."""
 
 from contextvars import ContextVar
+from os import fsync
 from pathlib import Path
 
 ACADEMIC_HTTP_LIMIT = 49
@@ -10,9 +11,12 @@ OUTCOMES = ("response", "failed", "cancelled", "unresolved")
 _MAX_LOG_BYTES = 4096
 
 
-def append_event(path: Path, dispatch: int, ordinal: int, kind: str, outcome: str) -> None:
+def append_event(path: Path, dispatch: int, ordinal: int, kind: str, outcome: str, *, durable: bool = False) -> None:
     with path.open("a", encoding="ascii") as handle:
         handle.write(f"{dispatch} {ordinal} {kind} {outcome}\n")
+        if durable:
+            handle.flush()
+            fsync(handle.fileno())
 
 
 def read_accounting(path: Path) -> dict:

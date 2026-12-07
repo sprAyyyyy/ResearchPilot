@@ -122,7 +122,7 @@ async def serve_academic(provider: OpenAlexProvider) -> None:
         await serve(provider, "academic")
 
 
-async def main(mode: Mode, accounting: Path | None = None) -> None:
+async def main(mode: Mode, accounting: Path | None = None, *, durable_accounting: bool = False) -> None:
     if mode == "synthetic":
         await serve(FixtureProvider(), mode)
         return
@@ -134,7 +134,7 @@ async def main(mode: Mode, accounting: Path | None = None) -> None:
         provider = OpenAlexProvider(
             client, api_key=key, cache=cache, retries=0, timeout_seconds=3, deadline_seconds=7,
             refresh_singletons=True,
-            account_event=partial(append_event, accounting) if accounting is not None else None,
+            account_event=partial(append_event, accounting, durable=durable_accounting) if accounting is not None else None,
         )
         await serve_academic(provider)
 
@@ -143,10 +143,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("synthetic", "academic"), default="synthetic")
     parser.add_argument("--accounting", type=Path)
+    parser.add_argument("--durable-accounting", action="store_true")
     logging.disable(logging.CRITICAL)
     args = parser.parse_args()
     try:
-        asyncio.run(main(args.mode, args.accounting))
+        asyncio.run(main(args.mode, args.accounting, durable_accounting=args.durable_accounting))
     except Exception:
         print("ResearchPilot MCP server failed", file=sys.stderr)
         sys.exit(1)

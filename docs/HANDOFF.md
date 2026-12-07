@@ -1110,3 +1110,10 @@ The fixture runner uses actual local Poppler, in-memory scripted adapters,
 FakeEmbedding and an owned temporary Chroma index. Review the
 [mixed-evidence design and comparison](demo/day-07k/MIXED_EVIDENCE_GRAPH.md).
 No production entry point activates this feature.
+
+### Day 7M-1 prospective authorization
+
+Review the [v2 epoch and scientific gates](demo/day-07m/PROSPECTIVE_EPOCH.md).
+Reproduce `pytest -q tests/test_day07m_epoch.py tests/test_day07f.py` with the
+locked full profile in an isolated network namespace. Keep the production
+epoch absent pending independent review and separate owner approval.

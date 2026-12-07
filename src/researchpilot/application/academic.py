@@ -158,6 +158,10 @@ class AcademicAccess:
                 reserved_usd TEXT NOT NULL, status TEXT NOT NULL, reason TEXT
             )
         """)
+        AcademicAccess._attempt_schema(connection)
+
+    @staticmethod
+    def _attempt_schema(connection: sqlite3.Connection) -> None:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS attempt_audit (
                 run_id TEXT NOT NULL, ordinal INTEGER NOT NULL, model TEXT NOT NULL, tier TEXT NOT NULL,

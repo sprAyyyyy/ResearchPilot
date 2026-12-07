@@ -284,3 +284,11 @@ index. Publish whole PDF revisions by logical slot and validate evidence
 against the exact current source. Defer mixed-access graph and report
 integration to a separate review. See the
 [design and measured comparison](demo/day-07k/FULL_TEXT_EVIDENCE_DESIGN.md).
+
+## Day 7M-1 historical closure and prospective epoch
+
+End historical recovery at the owner's direction. Preserve the recorded
+outcomes and the USD 8.658048 carry-forward in the proposed v2 epoch terms.
+Keep original journal integrity requirements for legacy operation and require
+separate production provisioning and per-slot generation decisions.
+[Decision and controls](demo/day-07m/PROSPECTIVE_EPOCH.md)
