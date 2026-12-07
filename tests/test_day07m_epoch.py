@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
 from functools import partial
+from importlib.util import find_spec
 from threading import Barrier
 
 import httpx
@@ -383,3 +384,138 @@ def test_missing_published_report_blocks_even_after_review(provisioned):
     (first.accounting_path.parent / "report.md").unlink()
     with pytest.raises(AcademicUnavailable, match="review_required"):
         admit(access("B"))
+
+
+@pytest.mark.skipif(
+    any(find_spec(module) is None for module in ("chromadb", "langgraph", "mcp")),
+    reason="requires the full operator CLI profile",
+)
+@pytest.mark.parametrize(("result_status", "damage"), [
+    ("complete", None),
+    ("partial", None),
+    ("complete", "changed_markdown"),
+    ("complete", "missing_run"),
+    ("complete", "changed_run"),
+    ("complete", "missing_report"),
+    ("complete", "changed_report"),
+    ("complete", "missing_publication"),
+    ("complete", "wrong_publication"),
+    ("complete", "missing_http"),
+    ("complete", "changed_http"),
+])
+def test_epoch_cli_requires_integrity_before_reporting_outcome(provisioned, monkeypatch, capsys, result_status, damage):
+    import sys
+    from types import SimpleNamespace
+
+    from researchpilot.application import live
+
+    journal, make_access = provisioned
+    template = make_access()
+    output = journal.parent / "cli-output"
+    today = epoch.pacific_today().isoformat()
+    question = template.execution.question
+    for name, value in {
+        "RESEARCHPILOT_EPOCH_LIVE_APPROVED": "true",
+        "RESEARCHPILOT_EPOCH_EXPERIMENT_A2_GENERATION_APPROVED": "true",
+        "RESEARCHPILOT_EPOCH_EXPERIMENT_A2_APPROVED_QUESTION": question,
+        "RESEARCHPILOT_BILLING_BOUND_STATUS": "owner_accepted_estimate",
+        "RESEARCHPILOT_PRICING_BASIS": "standard_global",
+        "RESEARCHPILOT_OWNER_CONFIRMED_CREDIT": "true",
+        "RESEARCHPILOT_MINILM_CACHE": str(journal.parent / "synthetic-cache"),
+        "RESEARCHPILOT_ACCOUNT_VERIFIED_ON": today,
+        "RESEARCHPILOT_EPOCH_MODEL_VERIFIED_ON": today,
+        "RESEARCHPILOT_EPOCH_LIMITS_VERIFIED_ON": today,
+        "RESEARCHPILOT_PRICE_VERIFIED_ON": today,
+        "RESEARCHPILOT_QUOTA_VERIFIED_ON": today,
+        "RESEARCHPILOT_OWNER_RISK_ACCEPTED_ON": today,
+    }.items():
+        monkeypatch.setenv(name, value)
+    for name in ("RESEARCHPILOT_INPUT_BOUND_VERIFIED_ON", "RESEARCHPILOT_OWNER_MONTHLY_KEY_LIMIT_USD"):
+        monkeypatch.delenv(name, raising=False)
+
+    class FictionalService:
+        def __init__(self, *, academic, academic_provider_factory):
+            self.access = academic
+
+        async def research(self, request, mode, *, operator_run):
+            assert mode == "academic"
+            meter = self.access.reserve(request.question, operator_run=operator_run)
+            mark_quota_response(self.access)
+            meter.before_request()
+            meter.observe_identity(APPROVED_MODEL, "default")
+            meter.observe_usage({"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10})
+            meter.finish_attempt("response")
+            self.access.finish_run(meter.run_id, result_status, "fictional_result", locked=False)
+            return SimpleNamespace(
+                run_id=meter.run_id, run=SimpleNamespace(report=SimpleNamespace(status=result_status)),
+            )
+
+    def write_fictional_result(directory, result):
+        report = {"status": result_status}
+        (directory / "run.json").write_text(json.dumps({"run_id": result.run_id, "report": report}))
+        (directory / "report.json").write_text(json.dumps(report))
+        (directory / "report.md").write_text("Fictional Markdown report")
+
+    publish = live._publish_epoch_result
+
+    def publish_then_modify(directory, result, access):
+        publish(directory, result, access)
+        if damage is None:
+            return
+        if damage.endswith("_publication"):
+            # Bypass append-only triggers for this disposable corruption fixture.
+            if damage.startswith("missing"):
+                query(journal, "DROP TRIGGER epoch_evidence_no_delete")
+                query(journal, "DELETE FROM epoch_evidence WHERE kind='publication'")
+            else:
+                query(journal, "DROP TRIGGER epoch_evidence_no_update")
+                query(journal, "UPDATE epoch_evidence SET evidence='{}' WHERE kind='publication'")
+        else:
+            action, artifact = damage.split("_")
+            names = {"markdown": "report.md", "run": "run.json", "report": "report.json", "http": "academic-http.log"}
+            path = directory / names[artifact]
+            if action == "missing":
+                path.unlink()
+            else:
+                path.write_text("Fictional modification")
+        with closing(sqlite3.connect(journal)) as db:
+            assert epoch._integrity_problem(db)
+
+    monkeypatch.setattr(epoch, "PRODUCTION_JOURNAL", journal)
+    monkeypatch.setattr(live, "_verify_revision", lambda: REVISION)
+    monkeypatch.setattr(live, "_verify_experimental_prerequisites", lambda *args: None)
+    monkeypatch.setattr(live, "load_settings", lambda: template.settings)
+    monkeypatch.setattr(live, "ResearchService", FictionalService)
+    monkeypatch.setattr(live, "_export_result", write_fictional_result)
+    monkeypatch.setattr(live, "_publish_epoch_result", publish_then_modify)
+    monkeypatch.setattr(sys, "argv", [
+        "researchpilot-live", "--run-epoch", "A2", "--question", question,
+        "--output", str(output), "--accept-estimated-billing",
+    ])
+    if damage or result_status == "partial":
+        with pytest.raises(SystemExit, match="1"):
+            live.main()
+        reason = "academic_epoch_publication_unresolved" if damage else "academic_experiment_partial"
+        assert reason in capsys.readouterr().err
+    else:
+        live.main()
+
+    state = epoch.epoch_status(journal)
+    assert state["review_required"]
+    assert state["aggregate_reserved_usd"] == "12.368640"
+    assert len(state["admissions"]) == 1
+    _, run_id, status, _, locked = state["admissions"][0]
+    assert status == result_status and locked == 0
+    assert query(journal, "SELECT reserved_usd FROM prospective_run") == [("3.710592",)]
+    assert query(journal, "SELECT status,input_tokens,output_tokens FROM attempt_audit") == [("response", 8, 2)]
+    assert len(query(journal, "SELECT evidence FROM epoch_evidence WHERE kind='http'")) == 1
+    with pytest.raises(AcademicUnavailable, match="slot_consumed"):
+        admit(make_access())
+    with pytest.raises(AcademicUnavailable, match="review_required"):
+        admit(make_access(slot="B"))
+    if damage:
+        with pytest.raises(AcademicUnavailable, match="integrity_review_required"):
+            approve_review(journal, run_id)
+    else:
+        approve_review(journal, run_id)
+        assert not epoch.epoch_status(journal)["review_required"]

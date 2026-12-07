@@ -255,6 +255,19 @@ def record_epoch_review(journal: Path, revision: str, review: EpochReview, *, ow
         ))
 
 
+def verified_epoch_result(journal: Path, run_id: str) -> str:
+    """Return the durable report status independently of continuation approval."""
+    with _journal(journal, write=False) as db:
+        db.execute("BEGIN")
+        _read_grant(db)
+        admission = db.execute("SELECT status, locked FROM prospective_run WHERE run_id=?", (run_id,)).fetchone()
+        if admission is None or admission[1]:
+            raise AcademicUnavailable("academic_experiment_review_required")
+        if _integrity_problem(db):
+            raise AcademicUnavailable("academic_epoch_publication_unresolved")
+        return admission[0]
+
+
 def epoch_status(journal: Path) -> dict:
     return _status(journal, _read_grant, CARRY_FORWARD, _needs_review) | {
         "epoch_version": VERSION, "historical_evidence": EVIDENCE_GAP,

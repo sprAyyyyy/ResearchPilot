@@ -21,7 +21,7 @@ from researchpilot.full_text import MAX_BYTES, MAX_CHARS, MAX_PAGES, MAX_PARSE_S
 ROOT = Path(__file__).resolve().parents[1]
 EXTRAS = ["--extra", "rag", "--extra", "semantic", "--extra", "mcp", "--extra", "graph", "--extra", "app"]
 SUITES = {
-    "full": (587, "c0d90484ea65675463a44c6793627b417d762da301fcf17d223e750c9bdf322a", []),
+    "full": (598, "c57db42d9ff3638ff64b0fe4c68a55f5ee697ff9e6976b78bdb4968f22ac156f", []),
     "isolation": (30, "84d50199aab83c732a1c89c10f50874f21e98ccaee0d53f09a94ec8238b3661f",
                   ["-s", "tests/pdf_worker_isolation_checks.py"]),
     "faults": (18, "93d86c96a586940e90928c8f41bb74fb32461be7972e315712bc2be09602a1ec",
