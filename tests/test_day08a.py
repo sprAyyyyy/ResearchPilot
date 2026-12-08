@@ -10,16 +10,18 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from researchpilot.agent import RunBudget
-from researchpilot.config import load_settings
-from researchpilot.providers import OPENAI_ENDPOINT, OpenAIProvider, ProviderError
-from researchpilot.research_graph import (
+pytest.importorskip("langgraph")
+pytest.importorskip("chromadb")
+pytest.importorskip("mcp")
+
+from researchpilot.agent import RunBudget  # noqa: E402
+from researchpilot.config import load_settings  # noqa: E402
+from researchpilot.providers import OPENAI_ENDPOINT, OpenAIProvider, ProviderError, _with_retrieval_constraints  # noqa: E402
+from researchpilot.research_graph import (  # noqa: E402
     Dependencies, PhasePolicy, _Context, _eligibility, _may_correct_arguments, run_research, tool_execution,
 )
-from researchpilot.schemas import Paper, ResearchRequest, RetrievalEligibility, SourceIssue, ToolCall
-from researchpilot.tools import RETRIEVE_NAME, SEARCH_NAME, ToolRegistry
-
-pytest.importorskip("chromadb")
+from researchpilot.schemas import Paper, ResearchRequest, RetrievalEligibility, SourceIssue, ToolCall  # noqa: E402
+from researchpilot.tools import RETRIEVE_NAME, SEARCH_NAME, ToolRegistry  # noqa: E402
 
 from researchpilot.embeddings import FakeEmbedding  # noqa: E402
 from researchpilot.research_demo import ScriptedAssessor, ScriptedPlanner  # noqa: E402
@@ -216,7 +218,7 @@ def test_schema_refresh_and_quarantine_do_not_mutate_registry(tmp_path):
         state = {"request": REQUEST, "candidates": PAPERS, "selected": ("fixture-0",), "source_issues": ()}
 
         def enum(updates):
-            tools = registry.with_retrieval_constraints(registry.specifications, _eligibility(state, updates))
+            tools = _with_retrieval_constraints(registry.specifications, _eligibility(state, updates))
             return next((t["function"]["parameters"]["properties"]["paper_ids"]["items"]["enum"]
                          for t in tools if t["function"]["name"] == RETRIEVE_NAME), [])
 

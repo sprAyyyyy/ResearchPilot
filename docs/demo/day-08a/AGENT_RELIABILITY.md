@@ -23,8 +23,8 @@ switch exists. The default ModelProvider contract and epoch gates continue
 to apply to ordinary execution.
 
 Before each experimental investigator request, the graph supplies the latest
-host `RetrievalEligibility` to the adapter. The registry edits a request-local
-copy of its schema. The retrieval array uses the current eligible IDs as an
+host `RetrievalEligibility` to the adapter. The provider constrains a request-local
+copy of the registry schema. The retrieval array uses the current eligible IDs as an
 enum, caps its length by eligibility and retains the existing pattern,
 uniqueness, query, k and scope constraints. An empty eligible set removes
 the tool advertisement. Graph validation independently rejects stale,
@@ -94,3 +94,17 @@ logical tool attempt and remains in the trace with `dispatched=false`.
 The regression checks one prior search backend call, no additional retrieval
 or evidence, no second offer and the original strict termination.
 Dispatched searches retain their existing history semantics even if they fail.
+
+
+Day 8A-R2 guards optional dependencies before importing the graph test
+stack. The dynamic schema helper lives in the provider module. The frozen
+corpus-bound tool registry remains byte-for-byte identical to Day 7.
+
+The previous hosted push reported incomplete or duplicate vector hits in
+the PDF evidence validation test. The PR run at the same head passed that
+test. Both use the same runner image and locked Chroma version. The logs
+do not distinguish a short result from duplicates. The test invokes the
+store directly and does not enable the experimental tool schema or
+recovery. The backend and PDF test are unchanged. Root cause remains
+unresolved. A targeted hosted reproduction with candidate and hit counts
+would require separate authorization.

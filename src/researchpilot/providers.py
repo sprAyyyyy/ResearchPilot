@@ -143,6 +143,20 @@ def _decode_reply(payload: bytes) -> ModelReply:
         raise ModelResponseError("Invalid model response") from None
 
 
+def _with_retrieval_constraints(tools: list[dict], eligibility: RetrievalEligibility) -> list[dict]:
+    """Constrain a private copy of the advertised specifications."""
+    for tool in tools:
+        function = tool["function"]
+        if function["name"] == RETRIEVE_NAME:
+            if not eligibility.eligible_paper_ids:
+                return [entry for entry in tools if entry is not tool]
+            ids = function["parameters"]["properties"]["paper_ids"]
+            ids["items"]["enum"] = list(eligibility.eligible_paper_ids)
+            ids["maxItems"] = min(ids["maxItems"], eligibility.selection_limit, len(eligibility.eligible_paper_ids))
+            break
+    return tools
+
+
 class OpenAIProvider:
     """Advertise tools from the same registry the agent uses to dispatch them."""
 
@@ -230,7 +244,7 @@ class OpenAIProvider:
         }
         tools = self._tool_registry.specifications
         if current is not None:
-            tools = self._tool_registry.with_retrieval_constraints(tools, current)
+            tools = _with_retrieval_constraints(tools, current)
             rejected_ids = {message.call_id for message in messages
                             if isinstance(message, ToolResult) and message.argument_recovery is not None}
             for message in payload["messages"]:
