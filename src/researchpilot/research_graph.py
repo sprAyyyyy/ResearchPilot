@@ -462,14 +462,14 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
         except EvidenceArgumentError as exc:
             diagnostic = exc.diagnostic
             result = ToolResult(call.call_id, error="invalid_arguments")
-    if name in (SEARCH_NAME, "search_papers"):
+    if correcting and name != RETRIEVE_NAME:
+        result = ToolResult(call.call_id, error="invalid_arguments")
+    elif name in (SEARCH_NAME, "search_papers"):
         try:
             search = parse_search_arguments(call.arguments, request)
             history = (*history, search)
         except (ValueError, TypeError, RecursionError):
             result = ToolResult(call.call_id, error="invalid_arguments")
-    if correcting and name != RETRIEVE_NAME:
-        result = ToolResult(call.call_id, error="invalid_arguments")
     dispatched = result is None
     if dispatched:
         result = (

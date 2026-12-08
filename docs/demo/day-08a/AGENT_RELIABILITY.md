@@ -87,3 +87,10 @@ env -u OPENAI_API_KEY -u OPENALEX_API_KEY -u RESEARCHPILOT_TEST_MINILM_CACHE \
 
 The eight controlled mixed-evidence cases in Day 4 are explicitly deselected.
 PDF, PDF-worker, and other unselected modules were outside this run.
+
+Day 8A-R1 rejects a search proposed during the retrieval correction turn
+before parsing it for search history. The rejected call still consumes a
+logical tool attempt and remains in the trace with `dispatched=false`.
+The regression checks one prior search backend call, no additional retrieval
+or evidence, no second offer and the original strict termination.
+Dispatched searches retain their existing history semantics even if they fail.

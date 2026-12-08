@@ -56,7 +56,7 @@ class Roles:
         return "The fictional method is not established."
 
 
-async def exercise(tmp_path, mode, correction="valid", invalid="membership"):
+async def exercise(tmp_path, mode, correction="valid", invalid="membership", *, searches=None):
     sent, dispatches, feedback = [], [], []
     invalid_count = 0
     store = ChromaEvidenceStore(tmp_path, FakeEmbedding(), "synthetic")
@@ -72,6 +72,8 @@ async def exercise(tmp_path, mode, correction="valid", invalid="membership"):
     store.retrieve_evidence = record_dispatch
 
     async def search(args):
+        if searches is not None:
+            searches.append(args.query)
         return PAPERS
 
     registry = ToolRegistry(fixture_search=search, evidence=store)
@@ -102,6 +104,8 @@ async def exercise(tmp_path, mode, correction="valid", invalid="membership"):
             assert payload["messages"][-1]["tool_call_id"] == "call-3"
             assert payload["messages"][-2]["tool_calls"][0]["id"] == "call-3"
             assert payload["messages"][-2]["tool_calls"][0]["function"]["arguments"] == "{}"
+            if correction == "search":
+                return call_reply(SEARCH_NAME, '{"query":"undispatched correction","limit":2}', i)
             if correction in ("valid", "integrity"):
                 return call_reply(RETRIEVE_NAME, json.dumps({"query": "correction", "paper_ids": eligible[:2], "k": 2}), i)
         ids = [*eligible[:2], candidate_only if invalid != "fabricated" else "fixture-unknown"]
@@ -305,3 +309,24 @@ def test_corrected_retrieval_does_not_accept_corrupt_evidence(tmp_path):
     assert result.report.termination == "provider_error"
     event = next(e for e in result.trace if e.phase_detail and e.phase_detail.get("correction_outcome") == "rejected")
     assert event.failure_kind == "evidence_backend" and not event.evidence_ids
+
+
+def test_rejected_correction_search_is_not_recorded_as_dispatched(tmp_path):
+    searches = []
+    baseline, _, baseline_retrievals, _, _ = asyncio.run(exercise(tmp_path / "baseline", "dynamic"))
+    run, sent, retrievals, feedback, _ = asyncio.run(exercise(
+        tmp_path / "recovery", "recover_once", correction="search", searches=searches,
+    ))
+    first, rejected = [event for event in run.trace if event.argument_diagnostic]
+    assert first.argument_diagnostic.code == "unindexed_or_unselected_id"
+    assert first.phase_detail["recovery_offered"] and len(feedback) == 1
+    assert rejected.tool == SEARCH_NAME and rejected.status == "invalid_arguments"
+    assert len(sent) == 4 and rejected.phase_detail["correction_outcome"] == "rejected"
+    assert rejected.phase_detail["dispatched"] is False
+    assert rejected.phase_detail["recovery_consumed"] and not rejected.phase_detail["recovery_offered"]
+    assert rejected.call_ordinal == first.call_ordinal + 1 == rejected.usage.tool_calls == run.report.usage.tool_calls
+    assert searches == ["lantern"]
+    assert retrievals == baseline_retrievals
+    assert {item.evidence_id for item in run.report.evidence} == {item.evidence_id for item in baseline.report.evidence}
+    assert (run.report.status, run.report.termination) == ("partial", "provider_error")
+    assert [query.query for query in run.report.search_history] == ["lantern"]
