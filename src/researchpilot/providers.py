@@ -9,7 +9,7 @@ from typing import Protocol
 
 import httpx
 
-from .schemas import InvestigationContext, Message, ModelReply, ResearchRequest, ToolCall, ToolResult
+from .schemas import InvestigationContext, Message, ModelReply, ResearchRequest, RetrievalEligibility, ToolCall, ToolResult
 from .tools import RETRIEVE_NAME, SEARCH_NAME, ToolRegistry
 
 OPENAI_ENDPOINT = "https://api.openai.com/v1/chat/completions"
@@ -74,6 +74,8 @@ def _encode_message(message: Message) -> dict:
             "papers": [paper.as_observation() for paper in message.papers],
             "error": message.error,
         }
+        if message.argument_recovery is not None:
+            content["argument_recovery"] = asdict(message.argument_recovery)
         if message.source_issue is not None:
             content["source_issue"] = asdict(message.source_issue)
         if message.retrieval_eligibility is not None:
@@ -199,7 +201,24 @@ class OpenAIProvider:
             raise ValueError("Forced tool choice must be registered")
         return {"type": "function", "function": {"name": choice}}
 
+    @property
+    def uses_mock_transport(self) -> bool:
+        # Inspect the endpoint-specific transport, including any configured mounts.
+        return isinstance(self._client._transport_for_url(httpx.URL(OPENAI_ENDPOINT)), httpx.MockTransport)
+
     async def complete(self, messages: tuple[Message, ...]) -> ModelReply:
+        return await self._complete(messages)
+
+    async def complete_with_retrieval_eligibility(
+        self, messages: tuple[Message, ...], eligibility: RetrievalEligibility,
+    ) -> ModelReply:
+        if not self.uses_mock_transport:
+            raise ValueError("Dynamic retrieval constraints require a mock model transport")
+        return await self._complete(messages, eligibility)
+
+    async def _complete(
+        self, messages: tuple[Message, ...], current: RetrievalEligibility | None = None,
+    ) -> ModelReply:
         payload = {
             "model": self._model,
             "max_completion_tokens": self._max_output_tokens,
@@ -210,6 +229,14 @@ class OpenAIProvider:
             ],
         }
         tools = self._tool_registry.specifications
+        if current is not None:
+            tools = self._tool_registry.with_retrieval_constraints(tools, current)
+            rejected_ids = {message.call_id for message in messages
+                            if isinstance(message, ToolResult) and message.argument_recovery is not None}
+            for message in payload["messages"]:
+                for call in message.get("tool_calls", ()):
+                    if call["id"] in rejected_ids:
+                        call["function"]["arguments"] = "{}"
         if tools:
             eligibility = next(
                 (item.retrieval_eligibility for item in reversed(messages)
@@ -218,15 +245,17 @@ class OpenAIProvider:
             )
             for tool in tools:
                 function = tool["function"]
-                if function["name"] == RETRIEVE_NAME:
+                if current is None and function["name"] == RETRIEVE_NAME:
                     limit = eligibility.selection_limit if eligibility is not None else next(
                         (item.max_papers for item in messages if isinstance(item, ResearchRequest)), 20,
                     )
                     function["parameters"]["properties"]["paper_ids"]["maxItems"] = limit
-            payload.update(
-                tools=tools, parallel_tool_calls=False,
-                tool_choice=self._first_choice if len(messages) == 1 else self._choice,
-            )
+            choice = self._first_choice if len(messages) == 1 else self._choice
+            if current is not None and isinstance(choice, dict) and (
+                choice["function"]["name"] not in {tool["function"]["name"] for tool in tools}
+            ):
+                choice = "auto"
+            payload.update(tools=tools, parallel_tool_calls=False, tool_choice=choice)
         return await self._request(payload)
 
     async def structured(self, instructions: str, content: dict, name: str, schema: dict) -> str:

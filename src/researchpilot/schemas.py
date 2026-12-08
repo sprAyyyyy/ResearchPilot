@@ -115,6 +115,18 @@ class RetrievalEligibility:
 
 
 @dataclass(frozen=True, slots=True)
+class ArgumentRecovery:
+    category: Literal["unindexed_or_unselected_id"]
+    field: Literal["paper_ids"]
+    allowed_paper_ids: tuple[str, ...]
+    min_items: int
+    max_items: int
+    retrieval_executed: bool = False
+    remaining_corrections: int = 1
+    instruction: str = "The previous retrieval was not executed. Submit a corrected retrieval using only these IDs."
+
+
+@dataclass(frozen=True, slots=True)
 class ToolResult:
     call_id: str
     papers: tuple[Paper, ...] = ()
@@ -123,6 +135,7 @@ class ToolResult:
     retrieval: RetrievalResult | None = None
     source_issue: SourceIssue | None = None
     retrieval_eligibility: RetrievalEligibility | None = None
+    argument_recovery: ArgumentRecovery | None = None
 
 
 @dataclass(frozen=True, slots=True)

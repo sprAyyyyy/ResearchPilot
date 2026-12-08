@@ -129,3 +129,6 @@ merged PR #21. The proposed next scientific route is abstract-only and
 requires independent review plus explicit owner authorization for scope,
 provisioning and each generation. The mixed-evidence branch remains paused
 and production PDF readiness remains blocked.
+
+Day 8A adds offline-only retrieval schema constraints and one bounded
+argument correction. See the [fictional evaluation and limits](docs/demo/day-08a/AGENT_RELIABILITY.md).

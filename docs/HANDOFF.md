@@ -1189,3 +1189,10 @@ route and confirm the exact revision, scope and explicit owner decisions
 before any provisioning or generation. Scientific validation remains **NOT
 EXECUTED**.
 [Scope and operator checklist](demo/day-07m/PROSPECTIVE_EPOCH.md#day-7m-5a-abstract-only-execution-proposal)
+
+### Day 8A offline argument recovery
+
+Review the fictional retrieval constraints, correction budget and strict
+negative cases before considering another phase. The Day 7 production
+epoch remains blocked.
+[Design and matched offline arms](demo/day-08a/AGENT_RELIABILITY.md)

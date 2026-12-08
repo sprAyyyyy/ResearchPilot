@@ -27,11 +27,12 @@ from .academic_evidence import AcademicLocalPDF, AcademicMixedEvidence
 from .offline_evidence import MAX_LOCAL_IMPORTS, LocalFixturePDF
 from .pdf_worker import PDFContainmentError
 from .openalex import SearchStrategy
-from .providers import ModelProvider, ModelResponseError, ModelTransportError
+from .providers import ModelProvider, ModelResponseError, ModelTransportError, OpenAIProvider
 from .research_report import AssessmentSource, Claim, Reference, ResearchReport, Subquestion, Termination, Usage
 from .retrieval import MAX_QUERY_LENGTH, ChromaEvidenceStore, Evidence, RetrievalResult, evidence_in_scope
 from .schemas import (
-    ACADEMIC_FATAL_CODES, InvestigationContext, Message, Paper, ResearchRequest, RetrievalEligibility, SourceIssue, ToolCall, ToolResult,
+    ACADEMIC_FATAL_CODES, ArgumentRecovery, InvestigationContext, Message, Paper, ResearchRequest, RetrievalEligibility,
+    SourceIssue, ToolCall, ToolResult,
     validate_text,
 )
 from .tools import (
@@ -159,6 +160,9 @@ class _Context:
     retrieval_keys: set[tuple[str, str]] = field(default_factory=set)
     search_positions: dict[str, SearchPosition] = field(default_factory=dict)
 
+    offline_retrieval: Literal["dynamic", "recover_once"] | None = None
+    recovery_used: bool = False
+
     local_fixtures: tuple[LocalFixturePDF | AcademicLocalPDF, ...] = ()
     isolated_fixture_worker: bool = False
     local_attempts: set[tuple[str, str]] = field(default_factory=set)
@@ -241,7 +245,11 @@ async def investigator(state: ResearchState, runtime: Runtime[_Context]):
     if not context.budget.take_model():
         return _stop(state, context, "investigator", "model_limit", started)
     try:
-        reply = await context.dependencies.model.complete(state["messages"])
+        model = context.dependencies.model
+        if context.offline_retrieval is not None and isinstance(model, OpenAIProvider):
+            reply = await model.complete_with_retrieval_eligibility(state["messages"], _eligibility(state, {}))
+        else:
+            reply = await model.complete(state["messages"])
         if reply.calls:
             if (context.dependencies.strict_model_output or context.dependencies.evidence_roles is not None) and len(reply.calls) != 1:
                 return _stop(state, context, "investigator", "provider_error", started)
@@ -259,6 +267,8 @@ async def investigator(state: ResearchState, runtime: Runtime[_Context]):
                 pending=calls, proposals=(*state["proposals"], *calls),
                 messages=(*state["messages"], replace(reply, calls=calls)),
             )
+        if isinstance(state["messages"][-1], ToolResult) and state["messages"][-1].argument_recovery is not None:
+            return _stop(state, context, "investigator", "provider_error", started, failure_kind="correction_declined")
         validate_text(reply.answer, "Investigator draft", 12_000)
         reply.answer.encode()
     except Exception as exc:
@@ -424,6 +434,7 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     request = state["request"]
     name = call.name if call.name in deps.registry else "unrecognized_tool"
     result = None
+    correcting = bool(state["observations"] and state["observations"][-1].argument_recovery)
     returned = ()
     history = state["search_history"]
     search = None
@@ -457,7 +468,10 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
             history = (*history, search)
         except (ValueError, TypeError, RecursionError):
             result = ToolResult(call.call_id, error="invalid_arguments")
-    if result is None:
+    if correcting and name != RETRIEVE_NAME:
+        result = ToolResult(call.call_id, error="invalid_arguments")
+    dispatched = result is None
+    if dispatched:
         result = (
             await _execute_retrieval(deps, call, request) if name == RETRIEVE_NAME
             else await deps.registry.execute(call, request)
@@ -534,6 +548,17 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
     if quarantine_failed or ((deps.strict_model_output or deps.evidence_roles is not None)
                              and result.error in {"invalid_arguments", "unknown_tool"}):
         termination = "provider_error"
+    recovery = None
+    if diagnostic is not None and diagnostic.code == "unindexed_or_unselected_id" and (
+        _may_correct_arguments(state, context, result.retrieval_eligibility)
+    ):
+        context.recovery_used = True
+        ids = result.retrieval_eligibility.eligible_paper_ids
+        recovery = ArgumentRecovery("unindexed_or_unselected_id", "paper_ids", ids, 1, len(ids))
+        result = replace(result, argument_recovery=recovery)
+        termination = None
+    if correcting and result.error is not None and termination is None:
+        termination = "provider_error"
     return _record(
         state, context, "tool_execution", issue.status if issue is not None else result.error or (
             "index_ingestion_failed" if index_failed else "ok"
@@ -545,6 +570,12 @@ async def tool_execution(state: ResearchState, runtime: Runtime[_Context]):
             {"initiator": "model", "accepted": len(verified),
              "rejected": int(failure_kind in {"tool_argument_validation", "evidence_backend"}),
              "eligible_paper_ids": result.retrieval_eligibility.eligible_paper_ids,
+             **({"dispatched": dispatched, "recovery_offered": recovery is not None,
+                 "recovery_consumed": context.recovery_used,
+                 "correction_outcome": ("rejected" if result.error else "accepted") if correcting else None,
+                 **_phase_remaining(context),
+                 "tool_remaining": context.budget.settings.max_tool_calls - context.budget.tool_calls,
+                 } if context.offline_retrieval is not None else {}),
              **({"returned_source_ids": returned, "search": {
                  "strategy": deps.discovery_search_strategy, "query": trace_text(search.query, 250), "year_from": search.year_from,
                  "year_to": search.year_to, "limit": search.limit,
@@ -655,6 +686,26 @@ def _can_discover(context: _Context) -> bool:
     return (
         _phase_remaining(context)["discovery_remaining"] > 0
         and context.budget.tool_calls + 1 < context.budget.settings.max_tool_calls
+    )
+
+
+def _may_correct_arguments(state: ResearchState, context: _Context, eligibility: RetrievalEligibility) -> bool:
+    return (
+        context.offline_retrieval == "recover_once"
+        and not context.recovery_used
+        and bool(eligibility.eligible_paper_ids)
+        and not eligibility.quarantined_paper_ids
+        and not state["errors"]
+        and not any(
+            event.failure_kind or any(
+                candidate.get("decision") == "index_ingestion_failed"
+                for candidate in (event.phase_detail or {}).get("candidates", ())
+            )
+            for event in state["trace"]
+        )
+        and context.window_calls < context.dependencies.phase_policy.discovery_window
+        and monotonic() < context.budget.expires_at
+        and _can_discover(context)
     )
 
 
@@ -1205,7 +1256,19 @@ def build_graph():
 async def run_research(
     request: ResearchRequest, dependencies: Dependencies, settings: Settings, *, recursion_limit: int | None = None,
     _local_fixtures: tuple[LocalFixturePDF, ...] = (), _academic_mixed: AcademicMixedEvidence | None = None,
+    _offline_retrieval: Literal["dynamic", "recover_once"] | None = None,
 ) -> ResearchRun:
+    if _offline_retrieval is not None and (
+        _offline_retrieval not in ("dynamic", "recover_once")
+        or dependencies.store.corpus != "synthetic"
+        or dependencies.evidence_roles is None
+        or _local_fixtures or _academic_mixed is not None
+        or type(dependencies.model) is not OpenAIProvider
+        or not dependencies.model.uses_mock_transport
+        or any(spec["function"]["name"] not in (SEARCH_NAME, RETRIEVE_NAME)
+               for spec in dependencies.registry.specifications)
+    ):
+        raise ValueError("Offline retrieval experiments require fictional abstract tools and a mock model transport")
     if _academic_mixed is not None and (
         _local_fixtures or _academic_mixed.authorized is not True or _academic_mixed.trusted_offline_fixtures is not True
         or dependencies.store.corpus != "academic" or not dependencies.preserve_provider_rank
@@ -1230,7 +1293,7 @@ async def run_research(
     started = monotonic()
     budget = RunBudget.start(settings)
     context = _Context(
-        dependencies, budget, local_fixtures=local_inputs,
+        dependencies, budget, offline_retrieval=_offline_retrieval, local_fixtures=local_inputs,
         isolated_fixture_worker=_academic_mixed is not None and _academic_mixed.isolated_fixture_worker is True,
     )
     state: ResearchState = {

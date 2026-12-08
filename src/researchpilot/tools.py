@@ -13,7 +13,7 @@ from .retrieval import (
     MAX_K, MAX_PAPER_IDS, MAX_QUERY_LENGTH, EvidenceBackend, RetrievalResult, evidence_in_scope, validate_retrieval,
 )
 from .schemas import (
-    FatalAcademicError, Paper, ResearchRequest, SourceIneligible, SourceIssue, ToolCall, ToolResult, validate_filters, validate_text,
+    FatalAcademicError, Paper, ResearchRequest, RetrievalEligibility, SourceIneligible, SourceIssue, ToolCall, ToolResult, validate_filters, validate_text,
 )
 
 # Allow 250 surrogate-pair escapes, escaped keys, filters and JSON syntax.
@@ -343,6 +343,20 @@ class ToolRegistry:
     @property
     def specifications(self) -> list[dict]:
         return [deepcopy(spec) for spec, *_ in self._tools.values()]
+
+    @staticmethod
+    def with_retrieval_constraints(tools: list[dict], eligibility: RetrievalEligibility) -> list[dict]:
+        """Constrain a private copy of the advertised specifications."""
+        for tool in tools:
+            function = tool["function"]
+            if function["name"] == RETRIEVE_NAME:
+                if not eligibility.eligible_paper_ids:
+                    return [entry for entry in tools if entry is not tool]
+                ids = function["parameters"]["properties"]["paper_ids"]
+                ids["items"]["enum"] = list(eligibility.eligible_paper_ids)
+                ids["maxItems"] = min(ids["maxItems"], eligibility.selection_limit, len(eligibility.eligible_paper_ids))
+                break
+        return tools
 
     def __contains__(self, name: str) -> bool:
         return name in self._tools
