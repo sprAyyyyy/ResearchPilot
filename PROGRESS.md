@@ -132,3 +132,7 @@ and production PDF readiness remains blocked.
 
 Day 8A adds offline-only retrieval schema constraints and one bounded
 argument correction. See the [fictional evaluation and limits](docs/demo/day-08a/AGENT_RELIABILITY.md).
+
+### Day 8B offline retrieval efficiency
+
+Implemented bounded model retrieval reuse and evidence novelty in an explicitly enabled fictional abstract graph. The scripted comparison removes one physical query in each scenario while retaining logical charges and report outcomes. Ready for independent review after local checks. Historical Day 8A storage failure causes remain unresolved.

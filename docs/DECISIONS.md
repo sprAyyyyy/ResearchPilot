@@ -344,3 +344,7 @@ owner decision.
 Keep authoritative membership checks at dispatch. Permit a single
 host-generated correction for canonical known-candidate membership errors
 only in the explicit offline experiment, within existing budgets.
+
+### Day 8B exact run-local retrieval reuse
+
+Treat reuse as an optimization below the existing logical tool charge. Bind it to the validated request, eligible set and authoritative revision, and revalidate every cached record. Preserve host retrieval skips, strict correction behavior and evidence acceptance. Keep the trace and cache opt-in for fictional abstract execution with MockTransport.
