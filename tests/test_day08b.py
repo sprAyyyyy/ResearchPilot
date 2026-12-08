@@ -136,6 +136,8 @@ def test_reuse_boundaries(tmp_path, change):
             assert event.phase_detail["retrieval"]["repeated"] == 1
         if change == "validation":
             assert second.error == "tool_failure"
+            novelty = event.phase_detail["retrieval"]
+            assert (novelty["accepted"], novelty["new"], novelty["rejected"]) == (0, 0, 1)
         if change in {"quarantine", "malformed", "ineligible", "unknown"}:
             assert second.error in {"unknown_tool", "invalid_arguments"}
         if change in {"tool_limit", "deadline"}:
@@ -252,7 +254,9 @@ def test_controlled_arms(tmp_path, invalid):
           "reused", sum(r["reused"] for r in trace), "new", sum(r["new"] for r in trace),
           "repeated", novelty_a[1], novelty_b[1], "unauthorized", 0, 0,
           "invalidated", sum((e.phase_detail or {}).get("invalidated_evidence_count", 0) for e in b.trace),
-          "elapsed_ms", a.elapsed_ms, b.elapsed_ms)
+          "elapsed_ms", a.elapsed_ms, b.elapsed_ms,
+          "overhead", next(e.phase_detail["retrieval_overhead"] for e in reversed(b.trace)
+                           if e.phase_detail and "retrieval_overhead" in e.phase_detail))
 
 
 def test_reuse_activation_requires_mock_and_matching_registry(tmp_path):

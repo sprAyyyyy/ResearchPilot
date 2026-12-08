@@ -11,3 +11,5 @@ Debug example from the controlled fixture. The second eligible source changes ev
 3. **Why can latency increase with fewer physical queries?** Revision lookup and record validation still perform work, and a single fictional run has timing variance.
 
 Owner exercise: reproduce both offline comparison cases and explain the tradeoff between validation work and avoiding a vector query.
+
+R1 debug example: updating a vector can preserve every source and chunk ID while changing the cosine score from 1.0 to -1.0. The eligible manifest revision still matches. By reading all relevant vector rows, the offline fingerprint detects changes even when the updated vector was outside the previous top k. A successful lookup is tentative until inline acceptance checks the owned fixture again.
