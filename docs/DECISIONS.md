@@ -338,3 +338,9 @@ as a separate continuation condition. Carry the abstract-only route
 forward for independent review under the existing one-shot v2 terms.
 Production mixed-evidence publication remains paused pending an explicit
 owner decision.
+
+### Day 8A retrieval eligibility and recovery
+
+Keep authoritative membership checks at dispatch. Permit a single
+host-generated correction for canonical known-candidate membership errors
+only in the explicit offline experiment, within existing budgets.
