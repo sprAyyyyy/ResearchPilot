@@ -6,17 +6,48 @@ import math
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from threading import Lock
 from time import perf_counter
 
 from .embeddings import FakeEmbedding
+from .local_work import owned_index_work
 from .retrieval import ChromaEvidenceStore, evidence_in_scope
 from .schemas import ResearchRequest
 from .tools import ToolRegistry
 
 
-_owned_stores = set()
+_owned_stores: dict[Path, int] = {}
 _ownership_lock = Lock()
+
+
+class IndexOwnershipConflict(ValueError):
+    """The requested graph run conflicts with a live index owner."""
+
+
+@contextmanager
+def synthetic_index_ownership(store, *, exclusive):
+    """Track every supported synthetic graph writer for a canonical index directory."""
+    if not isinstance(store, ChromaEvidenceStore) or store.corpus != "synthetic":
+        yield
+        return
+    directory = store._db_path.parent.resolve()
+    with _ownership_lock:
+        owners = _owned_stores.get(directory, 0)
+        if owners < 0 or (owners and exclusive):
+            raise IndexOwnershipConflict("Conflicting synthetic index ownership")
+        _owned_stores[directory] = -1 if exclusive else owners + 1
+
+    def release():
+        with _ownership_lock:
+            current = _owned_stores[directory]
+            if exclusive or current == 1:
+                del _owned_stores[directory]
+            else:
+                _owned_stores[directory] = current - 1
+
+    with owned_index_work(release):
+        yield
 
 
 class OfflineRetrievalRegistry(ToolRegistry):
@@ -29,19 +60,8 @@ class OfflineRetrievalRegistry(ToolRegistry):
         self._capture = ContextVar("offline_retrieval_capture", default=None)
         super().__init__(fixture_search=fixture_search, evidence=self)
 
-    @contextmanager
     def own_store(self):
-        """Reserve the fixture store against overlapping offline graph runs."""
-        path = self.evidence_store._db_path.resolve()
-        with _ownership_lock:
-            if path in _owned_stores:
-                raise ValueError("Offline retrieval requires an exclusively owned fixture store")
-            _owned_stores.add(path)
-        try:
-            yield
-        finally:
-            with _ownership_lock:
-                _owned_stores.remove(path)
+        return synthetic_index_ownership(self.evidence_store, exclusive=True)
 
     @property
     def corpus(self):

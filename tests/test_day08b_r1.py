@@ -233,7 +233,7 @@ def test_store_ownership_excludes_competing_fixture_registry(tmp_path):
     registry = context.dependencies.registry
     other = type(registry)(fixture_search=None, evidence=store)
     with closing(store):
-        with registry.own_store(), pytest.raises(ValueError, match="exclusively owned"):
+        with registry.own_store(), pytest.raises(ValueError, match="index ownership"):
             with other.own_store():
                 pytest.fail("Competing fixture ownership was granted")
         with other.own_store():

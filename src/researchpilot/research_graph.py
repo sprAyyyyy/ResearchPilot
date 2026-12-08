@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from contextlib import aclosing, nullcontext
+from contextlib import aclosing
 from dataclasses import asdict, dataclass, field, replace
 from time import monotonic
 from typing import Literal, Protocol, TypedDict
@@ -25,7 +25,9 @@ from .local_work import local_work
 from .model_research import AssessmentRejected
 from .academic_evidence import AcademicLocalPDF, AcademicMixedEvidence
 from .offline_evidence import MAX_LOCAL_IMPORTS, LocalFixturePDF
-from .offline_retrieval import OfflineRetrievalRegistry, RetrievalReuse, evidence_novelty
+from .offline_retrieval import (
+    IndexOwnershipConflict, OfflineRetrievalRegistry, RetrievalReuse, evidence_novelty, synthetic_index_ownership,
+)
 from .pdf_worker import PDFContainmentError
 from .openalex import SearchStrategy
 from .providers import ModelProvider, ModelResponseError, ModelTransportError, OpenAIProvider
@@ -1192,7 +1194,7 @@ async def final_verification(state: ResearchState, runtime: Runtime[_Context]):
             state["coverage_conflicts"], **scope,
         )
         checked = _reconcile(state["plan"], claims, ledger)
-    except AcademicEvidenceInvalid:
+    except (AcademicEvidenceInvalid, IndexOwnershipConflict):
         raise
     except AssessmentRejected as exc:
         return _record(state, context, "final_verification", "invalid_assessment", started,
@@ -1405,7 +1407,6 @@ async def run_research(
     budget = RunBudget.start(settings)
     context = _Context(
         dependencies, budget, offline_retrieval=_offline_retrieval, local_fixtures=local_inputs,
-        retrieval_reuse=RetrievalReuse(settings.max_tool_calls) if _offline_retrieval_reuse else None,
         isolated_fixture_worker=_academic_mixed is not None and _academic_mixed.isolated_fixture_worker is True,
     )
     state: ResearchState = {
@@ -1421,10 +1422,10 @@ async def run_research(
         + (2 * MAX_LOCAL_IMPORTS if local_inputs else 0)
     )
     deadline = asyncio.timeout_at(budget.expires_at)
-    ownership = (dependencies.registry.own_store()
-                 if type(dependencies.registry) is OfflineRetrievalRegistry else nullcontext())
     try:
-        with ownership, tracing_context(enabled=False):
+        with synthetic_index_ownership(dependencies.store, exclusive=_offline_retrieval_reuse), tracing_context(enabled=False):
+            if _offline_retrieval_reuse:
+                context.retrieval_reuse = RetrievalReuse(settings.max_tool_calls)
             async with deadline, aclosing(graph.astream(
                 state, {"recursion_limit": limit}, context=context, stream_mode="values",
             )) as stream:
@@ -1440,7 +1441,7 @@ async def run_research(
         reason = "deadline" if deadline.expired() else "provider_error"
     except GraphRecursionError:
         reason = "recursion_limit"
-    except AcademicEvidenceInvalid:
+    except (AcademicEvidenceInvalid, IndexOwnershipConflict):
         raise
     except Exception:
         reason = "provider_error"
