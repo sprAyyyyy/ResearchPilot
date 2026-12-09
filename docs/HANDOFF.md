@@ -1196,3 +1196,7 @@ Review the fictional retrieval constraints, correction budget and strict
 negative cases before considering another phase. The Day 7 production
 epoch remains blocked.
 [Design and matched offline arms](demo/day-08a/AGENT_RELIABILITY.md)
+
+### Day 8B offline retrieval efficiency
+
+Review the [controlled comparison](demo/day-08b/RETRIEVAL_EFFICIENCY.md) and [learning notes](learning/day-08b.md). The candidate keeps production activation, the frozen corpus, and the existing host acquisition policy unchanged. Review dispatch accounting, evidence invalidation, deadline and cancellation behavior. Retain both Day 8A hosted storage failures as unresolved reliability debt.
