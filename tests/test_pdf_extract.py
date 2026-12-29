@@ -1,8 +1,11 @@
 """Exercise the actual local subprocess using small in-memory PDF documents."""
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 from pypdf import PdfWriter
@@ -80,8 +83,23 @@ def test_process_timeout(extract, monkeypatch):
         extract.parse_pdf(pdf(b"Limited document"))
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects")
-def test_job_failure_rejects_document(extract, monkeypatch):
+def test_pdf_worker_resource_limits(extract, monkeypatch):
+    if os.name != "nt":
+        # Observe both limits inside a real extractor, without changing the pytest process.
+        probe = """
+import json, resource, runpy, sys
+worker = runpy.run_path(sys.argv[1])
+result = worker["_extract"]()
+print(json.dumps([result["pages"], resource.getrlimit(resource.RLIMIT_AS)]))
+"""
+        child = subprocess.run(
+            [sys.executable, "-I", "-B", "-X", "utf8", "-c", probe, extract.__file__],
+            input=pdf(b"Limited document"), capture_output=True, check=True, timeout=25,
+        )
+        assert json.loads(child.stdout) == [["Limited document"], [512 * 1024 * 1024] * 2]
+        return
+
+    # The Windows host must reject the upload if the Job Object cannot be attached.
     def unavailable(_process):
         raise OSError("private kernel detail")
 
