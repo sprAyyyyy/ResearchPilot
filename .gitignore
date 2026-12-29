@@ -14,3 +14,17 @@ data/index/
 eval/runs/
 *.log
 .DS_Store
+
+# Local review inputs and private downloads
+*.pdf
+**/report.json
+**/report.html
+**/report.md
+**/report-en.*
+**/report.csv
+**/report.ris
+**/citation-check.json
+**/auth.json
+*.lnk
+*.exe
+*.zip

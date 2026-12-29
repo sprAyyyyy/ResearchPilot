@@ -1,7 +1,72 @@
 # ResearchPilot
-Autonomous Evidence-Grounded Scientific Research Agent
 
-ResearchPilot turns public literature questions into bounded investigations with evidence-linked findings and validated reports. The v0.1.0 candidate is in offline verification and release preparation.
+**Full-text Deep Review** · Windows preview 0.5 · 中文 / English
+
+Ask a research question, review what the agent actually read and follow a citation
+back to the page or section that supports it. The workbench combines live academic
+search with papers you provide. It keeps missing evidence visible.
+
+[Read the live case study](docs/demo/full-text-review/README.md) · [Run the workbench](live_review/README.md) · [Inspect the implementation](live_review/deep.py)
+
+> **Example**
+>
+> When adults run or cycle, does listening to music they like lower perceived effort
+> or improve performance? Separate fixed workloads, incremental tests and time trials.
+
+| From a single live run | What the agent processed |
+| --- | --- |
+| 307 records after deduplication | 89 passed screening, including 17 marked directly relevant |
+| 36 papers selected for synthesis | 3 open articles, 1 uploaded PDF and 32 abstracts |
+| 151,000 extracted characters | The model received the available body text in three batches |
+| 16 physical PDF pages | A matching title and DOI linked the upload to its database record |
+
+The agent recorded failed requests and rejected a mismatched article identifier.
+These are observations from one bounded run. They do not establish total literature
+coverage, scientific validity or performance on unseen questions.
+
+## Try your own topic
+
+Use Python 3.12, uv and an installed Codex CLI signed into your own account.
+
+```sh
+uv sync --locked
+uv run --locked python -m live_review.server --port 0
+```
+
+1. Enter any public research question in Chinese or English. Use automatic routing
+   or select one of 14 directions and add an optional focus.
+2. Leave **全文深度综述** selected. Add a trusted, authorised PDF if useful.
+   Check **同时生成英文综述** for both editions.
+3. Inspect the screening decisions and reading coverage. Click a reference to see
+   its exact excerpt and location. Download HTML, Markdown, CSV, RIS or JSON.
+
+**Privacy** · The app runs on loopback. The original PDF stays local, while the
+online model processes the question and extracted text. External databases receive
+search terms and public identifiers. Use non-confidential material only. The
+[operating guide](live_review/README.md) explains limits, permissions and costs.
+
+## How the evidence moves
+
+```mermaid
+flowchart LR
+    Q[Question and scope] --> S[Live search]
+    S --> D[Deduplicate and screen]
+    P[Local PDF] --> D
+    D --> O[Licensed open text]
+    D --> A[Abstracts]
+    D --> U[PDF pages]
+    O --> B[Select evidence blocks]
+    U --> B
+    B --> W[Write with numbered evidence]
+    A --> W
+    W --> C[Check citations and locations]
+    C --> R[Chinese and English reviews]
+```
+
+## Project background
+
+This branch adds the interactive preview to the existing research prototype.
+The original offline evaluation below is separate from the live case study.
 
 ## Start here
 1. This repository is public by explicit owner decision. Review licenses, secrets and data before every commit.

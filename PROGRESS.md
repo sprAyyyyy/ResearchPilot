@@ -136,3 +136,11 @@ argument correction. See the [fictional evaluation and limits](docs/demo/day-08a
 ### Day 8B offline retrieval efficiency
 
 Implemented bounded model retrieval reuse and evidence novelty in an explicitly enabled fictional abstract graph. The scripted comparison removes one physical query in each scenario while retaining logical charges and report outcomes. Ready for independent review after local checks. Historical Day 8A storage failure causes remain unresolved.
+
+## Day 9 · Full-text Deep Review
+
+The [Windows preview](live_review/README.md) adds typed questions, selectable
+disciplines, authorisation-gated local PDF parsing and licensed article retrieval.
+A [live walkthrough](docs/demo/full-text-review/README.md) traces a public
+question to citations and records retrieval failures. The main offline research
+benchmarks and the production PDF worker gate remain separate.

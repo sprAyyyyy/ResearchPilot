@@ -1,0 +1,1023 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="rp-token" content="__TOKEN__">
+<title>ResearchPilot · 多学科文献综述</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#192941;--muted:#586b85;--line:#dbe3ef;--blue:#2d54c9;--tint:#edf3ff;--green:#097555}
+body{background:#f5f8fc;color:var(--ink);margin:0;font:15px/1.75 "Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;overflow-wrap:anywhere}
+button,textarea{font:inherit;color:inherit}
+button,a{touch-action:manipulation}
+a{color:var(--blue);text-decoration:none}
+a:hover{text-decoration:underline}
+button,summary{cursor:pointer}
+button:disabled{cursor:default;opacity:.52}
+:focus-visible{outline:3px solid #8fb4ff;outline-offset:4px}
+h1,h2,h3,p,ol,blockquote{margin:0}
+h1,h2{line-height:1.45;letter-spacing:-.026em}
+h1{font-size:clamp(25px,3vw,34px)}
+h2{font-size:21px}
+h3{font-size:16px}
+small,.small{font-size:13px;color:var(--muted)}
+svg{flex:none;width:19px;height:19px;vertical-align:middle}
+header{background:white;border-bottom:1px solid var(--line)}
+.bar,main{width:min(1100px,92%);margin:auto}
+.bar,.row,.action,.brand,.download{display:flex;align-items:center;gap:10px}
+.bar{height:73px}
+.brand{font-size:21px;font-weight:700;letter-spacing:-.85px}
+.brand svg{height:35px;width:35px}
+.divider{margin:0 8px;border-left:1px solid var(--line);height:22px}
+.row{justify-content:space-between;flex-wrap:wrap}
+.action,.download{background:white;justify-content:center;border-radius:9px;padding:9px 15px;border:1px solid var(--line);font-weight:550;font-size:14px;min-height:42px}
+.action:hover:enabled,.download:hover{border-color:var(--blue);color:var(--blue);text-decoration:none}
+.action.primary,.action.primary:hover:enabled{background:var(--blue);border-color:var(--blue);color:white;padding:11px 24px;font-size:15px}
+.action.primary:hover:enabled{background:#2045b8}
+#new{margin-left:auto}
+.panel{padding:clamp(20px,3.2vw,38px);background:white;border:1px solid var(--line);border-radius:17px;box-shadow:0 2px 5px #26396904}
+#new[hidden]+#quit-rp{margin-left:auto!important}
+#compose{max-width:826px;margin:clamp(32px,6vh,88px) auto 25px}
+.kicker{display:flex;gap:8px;align-items:center;color:var(--blue);font-weight:600;font-size:14px;letter-spacing:.035em}
+#compose h1{font-size:clamp(29px,4vw,43px);margin:10px 0}
+.desc{color:var(--muted);font-size:16px}
+form.panel{margin:23px 0 14px;padding:24px;box-shadow:0 12px 35px #233c6910}
+form:focus-within{border-color:#93adf8}
+.scope{display:grid;grid-template-columns:minmax(205px,2fr) minmax(230px,3fr);gap:14px}
+.scope label{font-size:14px;font-weight:600;min-width:0}
+.scope small{font-weight:400;margin-left:7px}
+.scope input,.scope select{width:100%;margin-top:5px;font-family:inherit;font-size:15px;font-weight:400;min-height:44px;border:1px solid #cfd9e8;border-radius:9px;padding:8px 11px;background:white;color:var(--ink)}
+.scope select{cursor:pointer}
+.direction{display:flex;align-items:flex-start;gap:9px;margin:13px 0 16px;color:#435c82;background:#f2f6fd;padding:10px 13px;border-radius:9px;font-size:13px;line-height:1.65}
+.direction svg{margin-top:2px;width:17px;height:17px;color:var(--blue)}
+#search-plan{display:block;color:#536782}
+#run-scope{display:flex;align-items:baseline;gap:4px 12px;flex-wrap:wrap;margin-bottom:12px}
+#run-discipline{border-radius:6px;color:var(--blue);background:var(--tint);padding:2px 8px;font-weight:600}
+textarea{display:block;border:0;resize:vertical;width:100%;min-height:100px;padding:0 3px 12px;font-size:18px;line-height:1.72}
+textarea:focus-visible{outline:none}
+textarea::placeholder{color:#8492a8}
+.composefoot{padding-top:17px;border-top:1px solid #e7edf5}
+.translation{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600;cursor:pointer;line-height:1.5}
+.translation small{display:block;font-weight:400}
+.translation input,#pdf-consent{width:17px;height:17px;flex:none;margin:0;accent-color:var(--blue);cursor:pointer}
+.composefoot .row{margin-left:auto;gap:18px}
+.depth{border-top:1px solid #e7edf5;padding:14px 0}
+.depth strong{margin-left:8px;font-size:13px;font-weight:500;color:var(--muted)}
+#drop{position:relative;display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:11px;padding:10px 14px;color:var(--blue);font-size:14px;font-weight:600;line-height:1.5;border-radius:9px;border:1px dashed #b0c3e4;background:#f8faff}
+#drop:is(:hover,:focus-within,.dragging){background:var(--tint);border-color:var(--blue)}
+#drop:focus-within{outline:2px solid #8fb4ff}
+#drop svg{margin-right:6px}
+#drop small{font-weight:400;flex:1 1 230px}
+#pdf-files{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+#pdf-list{list-style:none;padding:0;margin:0}
+#pdf-list li{display:flex;gap:8px;align-items:center;font-size:14px;padding-top:7px}
+#pdf-list bdi{min-width:0;overflow-wrap:anywhere}
+#pdf-list small{white-space:nowrap;margin-left:auto}
+#pdf-list button{border:0;background:none;color:var(--blue);white-space:nowrap}
+#pdf-authorization{display:flex;align-items:flex-start;gap:9px;font-size:13px;line-height:1.6;background:#f2f6fd;border-radius:8px;margin-top:10px;padding:9px 12px;cursor:pointer}
+#pdf-consent{margin-top:2px}
+#pdf-error{color:#9f3520;font-size:14px;margin-top:8px}
+.flow{margin-top:38px;display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.flow h3{display:flex;align-items:center;gap:9px;font-size:15px}
+.flow span{font:600 12px/1.6 Consolas,monospace;color:var(--blue);border-radius:7px;background:#e6edff;padding:3px 7px}
+.flow p{font-size:14px;color:var(--muted);margin:9px 0}
+#run{margin:32px auto 70px;max-width:1020px}
+#run>.panel:first-child{padding:19px clamp(18px,3vw,33px)}
+#questionText{font-size:16px;line-height:1.55;margin:6px 0 12px;white-space:pre-wrap}
+#status{color:var(--blue);font-size:14px;font-weight:600}
+#status[data-state="running"]:before{content:'';display:inline-block;vertical-align:-2px;border:2px solid #c7d7ff;border-top-color:var(--blue);width:12px;height:12px;border-radius:50%;margin-right:9px;animation:spin 1s linear infinite}
+#status[data-state="done"]{color:var(--green)}
+#status[data-state="error"]{color:#a73225}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+.log{border-top:1px solid var(--line);padding-top:9px;color:var(--muted);font-size:14px}
+#events{padding:0 4px 0 0;list-style:none;max-height:34vh;overflow:auto}
+#events li{display:flex;align-items:baseline;gap:16px;margin:9px 0;font-size:13px;line-height:1.6}
+#events time{font:13px Consolas,monospace;flex:none}
+#events li:last-child{color:var(--ink)}
+#error{color:#9f3520;padding:13px 16px;background:#fff4ee;border-radius:10px;margin-top:15px}
+#retry{margin-top:12px}
+#report{margin-top:17px;padding:clamp(18px,3vw,33px)}
+#report h1{font-size:clamp(23px,3vw,31px);margin:14px 0 6px}
+.downloads{display:flex;flex-wrap:wrap;gap:6px}
+.download{padding:5px 11px;min-height:33px;font-size:13px}
+#edition{justify-content:flex-start;gap:9px 13px;margin:17px 0}
+#edition .action{color:var(--blue);background:#f4f7ff;border-color:#cbdaf9;min-height:36px;padding:5px 12px}
+#edition .action:hover{border-color:var(--blue)}
+#editions{display:flex;border:1px solid var(--line);padding:3px;gap:3px;border-radius:10px}
+#editions button{background:transparent;color:var(--muted);border:0;font-size:14px;padding:3px 14px;border-radius:7px;font-weight:600}
+#editions button:hover{color:var(--blue)}
+#editions button[aria-pressed=true]{background:var(--blue);color:white}
+#translation-status{flex:1 1 215px}
+#translation-status[data-state=error]{color:#a73225}
+.lead{background:#f1f6ff;border-left:3px solid #6b8de9;color:#233b69;padding:18px 21px;border-radius:0 10px 10px 0;margin:21px 0;white-space:pre-wrap}
+.segment{margin-top:27px}
+.segment p{white-space:pre-wrap;margin-top:10px;font-size:16px;line-height:1.92}
+.cite{margin-left:6px;font-size:13px;white-space:nowrap;font-weight:600}
+.group{margin-top:30px;padding-top:23px;border-top:1px solid var(--line)}
+.source{margin-top:12px;padding:13px 16px;border:1px solid var(--line);border-radius:11px;scroll-margin:20px}
+.source:target,.source[open]{border-color:#a6bbed}
+.source summary{font-weight:600;line-height:1.55}
+.source p,.source blockquote{margin-top:10px}
+.source .record-links{display:flex;gap:5px 13px;flex-wrap:wrap;font-size:14px}
+.source blockquote{background:#f4f7fb;border-left:3px solid #90a8ec;padding:11px 16px;font:17px/1.6 Georgia,serif}
+.query{display:grid;gap:5px;padding:13px 0;border-bottom:1px solid var(--line)}
+.query code{display:block;font-size:13px}
+#sources h2{margin-bottom:14px}
+footer{color:var(--muted);font-size:13px;text-align:center;margin:22px 0}
+[hidden]{display:none!important}
+#events span{min-width:0}
+#step{font-size:14px;color:var(--green);margin-bottom:10px}
+#status[data-state=partial],#status[data-state=paused]{color:#8e5312}
+#stats{font-variant-numeric:tabular-nums;font-size:14px}
+#materials{font-size:14px;color:#365379;margin-top:5px}
+#documents{margin-top:13px;border-radius:9px;border:1px solid #ccdcef;color:#314d70;font-size:14px}
+#documents summary{font-weight:600;padding:10px 14px;background:#f4f8ff;border-radius:9px}
+#document-list{padding:0 14px;max-height:45vh;overflow:auto}
+#document-list article{padding:13px 0;display:grid;gap:5px;font-size:13px}
+#document-list article+article{border-top:1px solid var(--line)}
+#document-list h3{font-size:14px;line-height:1.55;color:var(--ink)}
+#document-list code{color:var(--muted);overflow-wrap:anywhere}
+#document-list .row{justify-content:flex-start;gap:8px}
+.tier[data-tier=read]{color:#046545;background:#dcf5e9}
+.tier[data-tier=partial]{color:#874d0a;background:#fff2d7}
+.tier[data-tier=failed]{color:#9f3520;background:#fff0e8}
+#notice{margin-top:16px;padding:12px 16px;background:#fff6e7;color:#804619;border-radius:9px;font-size:14px}
+#notice ul{margin:5px 0;padding-left:19px}
+.tabs{display:flex;gap:clamp(12px,3vw,28px);margin:14px 0 22px;border-bottom:1px solid var(--line);scroll-margin-top:12px}
+.tabs button{background:none;border:0;color:var(--muted);font-weight:600;font-size:16px;padding:11px 1px;display:flex;gap:7px;align-items:center;position:relative}
+.tabs button:hover,.tabs button[aria-pressed=true]{color:var(--blue)}
+.tabs button[aria-pressed=true]::after{content:'';background:var(--blue);position:absolute;bottom:-1px;left:0;right:0;height:3px;border-radius:3px 3px 0 0}
+.badge{font:600 12px/1.6 "Segoe UI",sans-serif;background:#edf1f7;color:#52647c;padding:1px 7px;border-radius:6px}
+[aria-pressed=true] .badge{color:var(--blue);background:#e5edff}
+#review{max-width:820px;margin:0 auto;line-height:1.84}
+#review .lead{font-size:16px}
+.lead h2{color:var(--blue);font-size:14px;font-weight:650;margin-bottom:4px;letter-spacing:0}
+#review[lang=en] .segment p{line-height:1.78}
+#review .segment h2{font-size:20px}
+.source:target{background:#fafcff}
+.back{font-size:14px;margin-top:18px;display:inline-block}
+#coverage{color:var(--muted);font-size:14px;margin:8px 0}
+.query code,#events span{overflow-wrap:anywhere}
+.query strong{font-size:14px}
+.query .caution{color:#944a17}
+.chips{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 14px}
+.chips button{border:1px solid #dbe3ef;border-radius:7px;font-size:14px;background:white;padding:6px 12px;line-height:1.6}
+.chips button[aria-pressed=true]{background:var(--tint);color:var(--blue);border-color:#90adfb;font-weight:600}
+.chips button:hover{border-color:#90adfb}
+.filters{display:grid;grid-template-columns:minmax(180px,1fr) auto auto;gap:10px}
+.filters.multiple{grid-template-columns:minmax(180px,1fr) auto auto auto}
+.filters input,.filters select{min-width:0;background:white;font:inherit;font-size:14px;color:var(--ink);padding:9px 11px;border:1px solid #cfd9e8;border-radius:8px;height:43px}
+.filters input{appearance:none}
+#match-info{margin:15px 0 9px;line-height:1.5}
+#library-list{border-top:1px solid var(--line)}
+.item{padding:19px 0;border-bottom:1px solid var(--line);display:grid;gap:6px}
+.item h3{font-size:17px;line-height:1.5}
+.item h3 a{color:var(--ink)}
+.item h3 a:hover{color:var(--blue)}
+.item .line{display:flex;flex-wrap:wrap;align-items:center;gap:5px 13px;font-size:13px;color:var(--muted)}
+.item .rationale{font-size:14px;line-height:1.65}
+.item details{font-size:13px}
+.item details summary{color:var(--muted)}
+.item details code{display:block;background:#f7f9fc;margin-top:4px;padding:6px 10px}
+.tier{font-size:13px;font-weight:600;white-space:nowrap;border-radius:5px;padding:1px 8px;color:#475975;background:#edf2f8}
+.tier[data-tier=direct]{color:#046545;background:#dcf5e9}
+.tier[data-tier=related]{color:#244dc7;background:#eaf0ff}
+.tier[data-tier=pending]{color:#874d0a;background:#fff2d7}
+.tier[data-tier=exclude]{color:#716a66;background:#f1f0ef}
+#pages{justify-content:center;margin:18px 0 0}
+#page-number{font-variant-numeric:tabular-nums;min-width:60px;text-align:center}
+#empty{padding:32px 0;text-align:center;color:var(--muted)}
+#reset{font:inherit;color:var(--blue);border:0;background:none;padding:4px 0}
+@media(max-width:750px){
+ .filters.multiple{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .filters.multiple input{grid-column:1/-1}
+}
+@media(max-width:630px){
+ .bar{height:64px}.brand{font-size:19px;gap:7px}.brand svg{width:30px;height:30px}
+ .divider,.bar .small{display:none}.panel{padding:18px}.action{padding:8px 12px}
+ #compose{margin-top:32px}.desc{font-size:14px}form.panel{padding:17px;margin-top:20px}
+ #question{font-size:16px}.flow{grid-template-columns:1fr;gap:14px;margin-top:28px}
+ .scope{grid-template-columns:1fr;gap:10px}
+ .scope input,.scope select{font-size:16px}
+ .direction{padding:9px 10px;margin:12px 0 15px}
+ .depth strong{display:block;margin-left:0}
+ #drop{gap:5px}
+ .flow p{margin:4px 0}.source{padding:12px}
+ #events li{gap:9px}#events time{font-size:12px}.segment p{font-size:15px}
+ .composefoot .action.primary{padding:10px 16px}
+ #run{margin-top:15px}.tabs{gap:16px;margin-bottom:16px}
+ .tabs button{font-size:14px;gap:4px}.badge{font-size:11px;padding:0 4px}
+ .filters{grid-template-columns:1fr 1fr;gap:7px}
+ .filters input{grid-column:1/-1;font-size:16px}
+ .chips{gap:6px}.chips button{font-size:13px;padding:5px 9px}
+ #report h1{font-size:22px}.item h3{font-size:16px}
+ #review .lead{font-size:15px;padding:14px 16px}
+ .downloads{gap:5px}.download{font-size:12px;padding:5px 8px}
+ .item .line{gap:4px 8px}.item .rationale{font-size:14px}
+}
+@media(max-width:485px){
+ .filters.multiple{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .filters.multiple #filter-provider{grid-column:1/-1}
+ .bar{gap:6px}.bar .action{padding:6px 9px;font-size:13px}
+ #new:not([hidden])+#quit-rp{margin-left:0!important}
+}
+@media(max-width:370px){.tabs{gap:10px}.tabs button{font-size:13px}.tabs .badge{padding:0 2px}.brand{font-size:16px}.bar .action{padding:6px}}
+</style>
+</head>
+<body>
+<header><div class="bar">
+ <div class="brand"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#3058cb"/><path d="M7 11 18 6l11 5-11 5L7 11Z" fill="white"/><path d="m7 17 11 5 11-5M7 23l11 5 11-5" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>ResearchPilot</div>
+ <span class="divider"></span><span class="small">文献综述</span>
+ <button class="action" id="new" hidden>新问题</button>
+</div></header>
+<main>
+ <section id="compose">
+  <div class="kicker"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5c4-1 7 0 9 2 2-2 5-3 9-2v14c-4-1-7 0-9 2-2-2-5-3-9-2z M12 7v14"/></svg>多学科文献综述 · Literature Review</div>
+  <h1><label for="question">你想研究什么问题？</label></h1>
+  <p class="desc">用中文或英文提问。AI 会按研究方向检索文献，默认撰写中文综述，也可生成英文版。</p>
+  <form id="form" class="panel" autocomplete="off">
+   <div class="scope">
+    <label for="discipline">研究方向<select id="discipline" aria-describedby="perspective search-plan"></select></label>
+    <label for="focus">细分方向或交叉主题<small>选填</small>
+     <input id="focus" type="text" maxlength="80" placeholder="补充研究领域、对象或方法" aria-describedby="privacy">
+    </label>
+   </div>
+   <div class="direction" aria-live="polite">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>
+    <div><span id="perspective"></span><span id="search-plan"></span></div>
+   </div>
+   <textarea id="question" rows="3" required maxlength="1000" placeholder="写下你的研究问题…" aria-describedby="privacy"></textarea>
+   <div class="depth">
+    <label class="translation"><input type="checkbox" id="deep" checked aria-labelledby="deep-label" aria-describedby="deep-help" aria-controls="pdf-area">
+     <span><span id="deep-label">全文深度综述<strong lang="en">Full-text Deep Review</strong></span>
+      <small id="deep-help">自动查找许可开放的全文，分析可提取的文字。深度阅读会增加耗时和 Codex 用量。</small>
+     </span>
+    </label>
+    <div id="pdf-area">
+     <label id="drop">
+      <span id="pdf-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8l4-4 4 4M12 4v11M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>选择或拖入 PDF（选填）</span>
+      <small id="pdf-limits">最多 3 份，每份不超过 12 MiB 和 80 页，合计不超过 20 MiB。仅支持含可提取文字的未加密 PDF。</small>
+      <input type="file" id="pdf-files" accept=".pdf,application/pdf" multiple aria-labelledby="pdf-label" aria-describedby="pdf-limits">
+     </label>
+     <ul id="pdf-list" aria-live="polite"></ul>
+     <label id="pdf-authorization" hidden><input type="checkbox" id="pdf-consent">
+      <span>我有权处理所选文件，并同意将提取的文字发送至当前账号的在线 Codex。原始 PDF 仅在本机解析。请勿添加敏感或保密材料。</span>
+     </label>
+     <p id="pdf-error" role="alert" hidden></p>
+    </div>
+   </div>
+   <div class="row composefoot">
+    <label class="translation"><input id="english" type="checkbox" aria-labelledby="english-label" aria-describedby="english-cost">
+     <span><span id="english-label">同时生成英文综述</span><small id="english-cost">将额外使用本人 Codex 额度</small></span>
+    </label>
+    <div class="row"><span class="small" id="count">0 / 1000</span>
+     <button id="start" type="submit" class="action primary" disabled>开始研究
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+     </button>
+    </div>
+   </div>
+  </form>
+  <p class="small" id="privacy">仅输入公开信息。Codex 在线处理问题、研究方向和文献材料，使用当前账号额度。检索词和文献编号可能发送至 Crossref、OpenAlex、Europe PMC 或 NCBI。</p>
+  <div class="flow">
+   <div><h3><span>01</span>检索文献</h3><p>按学科选择检索来源和关键词。每次获取的记录有限，请查看检索范围。</p></div>
+   <div><h3><span>02</span>整理文献库</h3><p>合并重复记录，查看每篇的相关性、筛选依据及可用材料，导出 CSV 或 RIS。</p></div>
+   <div><h3><span>03</span>撰写综述</h3><p>根据实际取得的材料比较结果与局限，点击引用查看摘录和出处。</p></div>
+  </div>
+ </section>
+ <section id="run" hidden>
+  <div class="panel">
+   <div class="row"><span class="kicker">研究问题</span><span id="status" role="status"></span></div>
+   <p id="questionText"></p>
+   <div id="run-scope" class="small" hidden>
+    <span id="run-discipline"></span><span id="run-focus"></span><span id="run-index"></span>
+   </div>
+   <p id="step" role="status" hidden></p>
+   <details class="log" id="log" open><summary>执行记录</summary><ol id="events" aria-live="polite"></ol></details>
+   <p id="error" role="alert" hidden></p>
+   <button class="action" id="retry" hidden>重新获取进度</button>
+  </div>
+  <article id="report" class="panel" hidden>
+   <div class="row"><span class="kicker" lang="en">Literature Review</span>
+    <div class="downloads" aria-label="下载文献综述及文献库">
+     <a id="download-html" class="download" download>下载 HTML</a>
+     <a id="download-md" class="download" download>Markdown</a>
+     <a id="download-en-html" class="download" download hidden>英文 HTML</a>
+     <a id="download-en-md" class="download" download hidden>英文 Markdown</a>
+     <a id="download-csv" class="download" download>全库 CSV</a>
+     <a id="download-ris" class="download" download>纳入 RIS</a>
+     <a id="download-json" class="download" download>JSON</a>
+    </div>
+   </div>
+   <div id="edition" class="row" hidden>
+    <div id="editions" role="group" aria-label="综述语言" hidden>
+     <button id="lang-zh" aria-pressed="true">中文</button>
+     <button id="lang-en" aria-pressed="false" lang="en">English</button>
+    </div>
+    <button id="generate-english" class="action" aria-describedby="translation-status" hidden>生成英文版</button>
+    <span class="small" id="translation-status" role="status"></span>
+   </div>
+   <h1 id="title"></h1>
+   <p id="stats" class="small"></p>
+   <p id="materials"></p>
+   <details id="documents" hidden>
+    <summary id="document-summary"></summary>
+    <div id="document-list" tabindex="0" role="region" aria-label="逐篇正文阅读记录"></div>
+   </details>
+   <details id="notice" hidden><summary id="notice-text"></summary><ul id="warnings"></ul></details>
+   <nav class="tabs" aria-label="研究结果" id="tabs">
+    <button id="tab-review" aria-controls="review" aria-pressed="true">文献综述</button>
+    <button id="tab-library" aria-controls="library" aria-pressed="false">文献库 <span class="badge" id="library-count"></span></button>
+    <button id="tab-searches" aria-controls="searches" aria-pressed="false">检索记录 <span class="badge" id="query-count"></span></button>
+   </nav>
+   <section id="review" aria-labelledby="tab-review">
+    <section class="lead"><h2 id="abstract">摘要</h2><p id="summary"></p></section>
+    <div id="sections"></div>
+    <section id="sources" class="group"></section>
+    <a class="back" id="back" href="#tabs">↑ 返回综述开头</a>
+   </section>
+   <section id="library" aria-labelledby="tab-library" hidden>
+    <div id="filter-tier" class="chips" role="group" aria-label="相关性筛选"></div>
+    <div class="filters">
+     <input type="search" id="filter-search" placeholder="搜索题名、作者、期刊、DOI 或文献编号" aria-label="搜索文献库">
+     <select id="filter-provider" aria-label="文献来源" hidden></select>
+     <select id="filter-citation" aria-label="引用状态">
+      <option value="all">全部引用状态</option>
+      <option value="yes">综述已引用</option>
+      <option value="no">综述未引用</option>
+     </select>
+     <select id="sort" aria-label="文献排序">
+      <option value="relevance">相关性优先</option>
+      <option value="recent">最新发表优先</option>
+      <option value="oldest">最早发表优先</option>
+      <option value="title">标题 A–Z</option>
+     </select>
+    </div>
+    <div id="match-info" class="row small"><span id="matches" role="status"></span><button id="reset">重置筛选</button></div>
+    <div id="library-list"></div>
+    <p id="empty" hidden></p>
+    <div id="pages" class="row">
+     <button class="action" id="prev">上一页</button>
+     <span id="page-number" class="small"></span>
+     <button class="action" id="next">下一页</button>
+    </div>
+   </section>
+   <section id="searches" aria-labelledby="tab-searches" hidden>
+    <h2>检索范围与记录</h2>
+    <p id="coverage"></p>
+    <p class="small">不同检索式的命中可能重叠。逐项查看实际获取数量和是否截断，文献库按去重后的记录计数。</p>
+    <div id="queries"></div>
+   </section>
+  </article>
+  <footer id="footer" hidden>请根据实际阅读范围判断证据强度。正式引用前，请核对论文全文和研究设计。</footer>
+ </section>
+</main>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const token = document.querySelector('meta[name="rp-token"]').content;
+const disciplines = __DISCIPLINES__;
+let active = '', busy = false, polling = false, currentReport = null;
+const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+function add(parent, tag, value, style) {
+  const el = document.createElement(tag);
+  if (value != null) el.textContent = value;
+  if (style) el.className = style;
+  parent.append(el);
+  return el;
+}
+for (const [code, option] of Object.entries(disciplines)) {
+  add($('discipline'),'option',option.label).value = code;
+}
+function displayChoice() {
+  const choice = disciplines[$('discipline').value] || disciplines.auto;
+  $('perspective').textContent = choice.hint;
+  $('search-plan').textContent = choice.sources ? '检索来源　' + choice.sources : '';
+}
+$('discipline').value = 'auto';
+$('discipline').onchange = displayChoice;
+displayChoice();
+const MiB = 1024*1024;
+let attachments = [];
+function fileError(message='') {
+  $('pdf-error').textContent = message;
+  $('pdf-error').hidden = !message;
+}
+function showFiles(files) {
+  attachments = files;
+  $('pdf-files').value = '';
+  $('pdf-consent').checked = false;
+  $('pdf-consent').required = files.length > 0;
+  $('pdf-authorization').hidden = !files.length;
+  $('pdf-list').replaceChildren();
+  fileError();
+  files.forEach((file, index) => {
+    const row = add($('pdf-list'),'li');
+    add(row,'bdi',file.name);
+    add(row,'small',file.size < MiB ? Math.ceil(file.size/1024)+' KiB' : (file.size/MiB).toFixed(2)+' MiB');
+    const remove = add(row,'button','移除');
+    remove.type = 'button';
+    remove.setAttribute('aria-label','移除 '+file.name);
+    remove.onclick = () => {
+      showFiles(files.filter((_,i) => i !== index));
+      $('pdf-files').focus();
+    };
+  });
+  update();
+}
+function addFiles(chosen) {
+  if (busy || !$('deep').checked || !chosen?.length) return;
+  const files = attachments.concat(Array.from(chosen));
+  $('pdf-files').value = '';
+  if (files.length > 3) return fileError('本次选择未添加。每次研究最多附加 3 份 PDF。');
+  if (files.some(f => !/\.pdf$/i.test(f.name) || !f.size)) return fileError('本次选择未添加。请使用非空的 PDF 文件。');
+  if (files.some(f => f.size > 12*MiB)) return fileError('本次选择未添加。单个 PDF 不能超过 12 MiB。');
+  if (files.reduce((size, f) => size + f.size, 0) > 20*MiB) return fileError('本次选择未添加。文件总大小不能超过 20 MiB。');
+  showFiles(files);
+}
+function encodePdf(file) {
+  return new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onerror = reader.onabort = () => reject(new Error('无法读取所选 PDF，请重新选择。'));
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',')+1));
+    reader.readAsDataURL(file);
+  });
+}
+$('pdf-files').onchange = event => addFiles(event.target.files);
+$('pdf-consent').onchange = update;
+const deepHelp = $('deep-help').textContent;
+$('deep').onchange = () => {
+  const deep = $('deep').checked;
+  $('pdf-area').hidden = !deep;
+  $('deep-help').textContent = deep ? deepHelp : '快速模式使用摘要和可获取的开放正文片段，不附加 PDF。';
+  if (!deep) showFiles([]);
+};
+const drop = $('drop');
+drop.ondragover = event => {
+  event.preventDefault();
+  drop.classList.add('dragging');
+};
+drop.ondragleave = () => drop.classList.remove('dragging');
+drop.ondrop = event => {
+  event.preventDefault();
+  drop.classList.remove('dragging');
+  addFiles(event.dataTransfer.files);
+};
+for (const name of ['dragover','drop']) document.addEventListener(name,event => {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+});
+function displayScope(label, focus, index, english=false) {
+  $('run-scope').hidden = !(label || focus || index);
+  $('run-discipline').textContent = label || '';
+  $('run-discipline').hidden = !label;
+  $('run-focus').textContent = focus ? (english ? 'Focus · ' : '研究重点　') + focus : '';
+  $('run-focus').hidden = !focus;
+  $('run-index').textContent = index || '';
+  $('run-index').hidden = !index;
+}
+function doiLink(value) {
+  if (typeof value !== 'string' || !/^10\.\d{4,9}\/[^\s\\\u0000-\u001f\u007f]+$/.test(value)) return '';
+  const parts = value.split('/');
+  if (parts.some(part=>part==='.' || part==='..')) return '';
+  try {
+    const path = parts.map(encodeURIComponent).join('/').replace(/[!'()*]/g,
+      c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());
+    return 'https://doi.org/'+path;
+  }
+  catch { return ''; }
+}
+function recordLinks(paper) {
+  if (paper.provider === 'PDF' || paper.location === '上传 PDF') return {};
+  const pubmed = /^[1-9]\d{0,9}$/.test(paper.pmid) ? 'https://pubmed.ncbi.nlm.nih.gov/'+paper.pmid+'/' : '';
+  const pmc = /^PMC[1-9]\d{0,9}$/.test(paper.pmcid) ? 'https://pmc.ncbi.nlm.nih.gov/articles/'+paper.pmcid+'/' : '';
+  const oa = /^W[1-9]\d{0,18}$/.test(paper.openalex_id) ? 'https://openalex.org/'+paper.openalex_id : '';
+  const doi = doiLink(paper.doi);
+  const primary = (['开放正文片段','开放全文'].includes(paper.location) && pmc) || pubmed || oa || doi || pmc;
+  return {pubmed,pmc,oa,doi,primary};
+}
+function addRecordLinks(parent,paper,links) {
+  if (paper.provider === 'PDF' || paper.location === '上传 PDF') return;
+  if (links.pubmed) external(parent,'PMID '+paper.pmid,links.pubmed);
+  if (links.pmc) external(parent,paper.pmcid,links.pmc);
+  if (links.oa) external(parent,'OpenAlex '+paper.openalex_id,links.oa);
+  if (links.doi) external(parent,'DOI '+paper.doi,links.doi);
+  else if (paper.doi) add(parent,'span','DOI '+paper.doi);
+}
+const panes = ['review','library','searches'];
+function showPane(id) {
+  for (const name of panes) {
+    $(name).hidden = name !== id;
+    $('tab-'+name).setAttribute('aria-pressed', String(name === id));
+  }
+}
+for (const name of panes) $('tab-'+name).onclick = () => showPane(name);
+
+const tierNames = new Map([
+  ['direct','直接'], ['related','相关'], ['background','背景'], ['pending','待复核'], ['exclude','排除']
+]);
+const ranks = [...tierNames.keys()];
+const pageSize = 20;
+let papers = [], searches = [], tier = 'all', page = 0;
+function external(parent, label, href) {
+  const link = add(parent,'a',label);
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+}
+function citation(parent, n, label) {
+  const english = !label && $('review').lang === 'en';
+  const target = 'source-'+n;
+  if (!Number.isInteger(n) || !$(target)) {
+    add(parent,'span',english ? ' [Missing reference]' : ' [引用缺失]');
+    return;
+  }
+  const a = add(parent,'a',label || '['+n+']','cite');
+  a.href = '#' + target;
+  a.setAttribute('aria-label', (english ? 'View evidence ' : '查看证据 ') + n);
+  a.onclick = () => {
+    const details = $(target);
+    if (!details) return;
+    showPane('review');
+    details.open = true;
+    details.querySelector('summary').focus({preventScroll:true});
+  };
+}
+function paperRow(paper) {
+  const row = add($('library-list'),'article',null,'item');
+  const top = add(row,'div',null,'line');
+  const badge = add(top,'span',tierNames.get(paper.tier),'tier');
+  badge.dataset.tier = paper.tier;
+  add(top,'span',[paper.provider,paper.year,paper.journal].filter(Boolean).join(' · '));
+  if (paper.ref) citation(top,paper.ref,'已引用 ['+paper.ref+']');
+  const title = add(row,'h3');
+  const urls = recordLinks(paper);
+  if (urls.primary) external(title,paper.title+' ↗',urls.primary);
+  else title.textContent = paper.title;
+  if (paper.authors) add(row,'p',paper.authors,'small');
+  if (paper.reason) add(row,'p',paper.reason,'rationale');
+  const links = add(row,'div',null,'line');
+  if (paper.access) add(links,'span',paper.access);
+  addRecordLinks(links,paper,urls);
+  const hits = (paper.queries || []).filter(n => Number.isInteger(n) && n > 0 && n <= searches.length);
+  if (hits.length) {
+    const group = add(row,'details');
+    add(group,'summary','命中检索式 '+hits.map(n=>'#'+n).join('、'));
+    for (const n of hits) {
+      const item = searches[n-1];
+      add(group,'code',['#'+n,item.provider,item.query].filter(Boolean).join('　'));
+    }
+  }
+}
+function redraw() {
+  const query = $('filter-search').value.trim().toLowerCase();
+  const provider = $('filter-provider').value;
+  const cited = $('filter-citation').value;
+  const sort = $('sort').value;
+  const rows = papers.filter(p =>
+    (!provider || p.provider === provider) &&
+    (tier === 'all' || p.tier === tier || (tier === 'include' && p.included)) &&
+    (cited === 'all' || Boolean(p.ref) === (cited === 'yes')) && p.searchable.includes(query));
+  rows.sort((a,b) => {
+    if (sort === 'title') return a.title.localeCompare(b.title);
+    if (sort === 'recent' || sort === 'oldest') {
+      const x = Number(a.year), y = Number(b.year);
+      if (!x || !y) return Number(!x)-Number(!y);
+      return sort === 'oldest' ? x-y : y-x;
+    }
+    return ranks.indexOf(a.tier)-ranks.indexOf(b.tier) || Number(Boolean(b.ref))-Number(Boolean(a.ref));
+  });
+  const total = Math.ceil(rows.length / pageSize);
+  page = Math.min(Math.max(0, page), Math.max(0,total-1));
+  const start = page*pageSize;
+  const end = Math.min(start+pageSize,rows.length);
+  for (const b of $('filter-tier').children) b.setAttribute('aria-pressed',String(tier === b.dataset.tier));
+  $('matches').textContent = rows.length ? '显示 '+(start+1)+'–'+end+' / '+rows.length+' 篇' : '0 篇';
+  $('library-list').replaceChildren();
+  for (const paper of rows.slice(start,end)) paperRow(paper);
+  $('empty').hidden = rows.length > 0;
+  $('empty').textContent = papers.length ? '没有匹配的文献。试试重置筛选或缩短关键词。' : '本次检索未取得可整理的文献记录。';
+  $('pages').hidden = total < 2;
+  $('prev').disabled = !page;
+  $('next').disabled = page + 1 >= total;
+  $('page-number').textContent = '第 '+(page+1)+' / '+total+' 页';
+}
+function firstPage() { page = 0; redraw(); }
+function resetLibrary() {
+  tier = 'all';
+  $('filter-search').value = '';
+  $('filter-provider').value = '';
+  $('filter-citation').value = 'all';
+  $('sort').value = 'relevance';
+  firstPage();
+}
+$('filter-search').oninput = firstPage;
+$('filter-provider').onchange = $('filter-citation').onchange = $('sort').onchange = firstPage;
+$('reset').onclick = resetLibrary;
+function changePage(delta) {
+  page += delta;
+  redraw();
+  $('tabs').scrollIntoView({block:'start'});
+  $('tab-library').focus({preventScroll:true});
+}
+$('prev').onclick = () => changePage(-1);
+$('next').onclick = () => changePage(1);
+function renderLibrary(report) {
+  const hasLibrary = Array.isArray(report.library);
+  searches = report.queries;
+  papers = (report.library || []).map(p => ({
+    ...p,
+    tier:tierNames.has(p.tier) ? p.tier : 'pending',
+    included:['direct','related','background'].includes(p.tier),
+    searchable:[p.title,p.authors,p.year,p.journal,p.provider,p.uid,p.openalex_id,p.pmid,p.pmcid,p.doi,p.reason].join(' ').toLowerCase()
+  }));
+  const providers = new Set(papers.map(p=>p.provider).filter(Boolean));
+  const selector = $('filter-provider');
+  selector.replaceChildren();
+  add(selector,'option','全部来源').value = '';
+  for (const provider of providers) add(selector,'option',provider).value = provider;
+  selector.hidden = providers.size < 2;
+  selector.parentElement.classList.toggle('multiple', !selector.hidden);
+  const included = papers.filter(p => p.included).length;
+  $('library-count').textContent = papers.length;
+  $('tab-library').hidden = $('download-csv').hidden = !hasLibrary;
+  $('download-ris').hidden = !included;
+  $('filter-tier').replaceChildren();
+  for (const [key, label] of [['all','全部'],['include','纳入'], ...tierNames]) {
+    const count = key === 'all' ? papers.length : key === 'include' ? included : papers.filter(p=>p.tier===key).length;
+    const b = add($('filter-tier'),'button',label+' '+count);
+    b.dataset.tier = key;
+    b.onclick = () => { tier = key; firstPage(); };
+  }
+  resetLibrary();
+  return hasLibrary ? ['去重后 '+papers.length+' 篇','纳入 '+included+' 篇'] : [];
+}
+function documentCounts(report) {
+  const docs = report.documents || [];
+  const count = status => docs.filter(d => d.status === status).length;
+  return {read:count('read'),partial:count('partial'),failed:count('failed'),excluded:count('excluded')};
+}
+function renderDocuments(report) {
+  const docs = report.documents || [];
+  $('documents').hidden = !report.deep_review || !docs.length;
+  $('documents').open = false;
+  const list = $('document-list');
+  list.replaceChildren();
+  if ($('documents').hidden) return;
+  const counts = documentCounts(report);
+  const statuses = {read:'全部文本',partial:'部分文本',failed:'未能读取',excluded:'未采用正文'};
+  const stats = Object.entries(counts).filter(([,n])=>n).map(([key,n]) => statuses[key]+' '+n+' 篇');
+  $('document-summary').textContent = ['逐篇阅读记录',...stats].join('　·　');
+  for (const doc of docs) {
+    const article = add(list,'article');
+    const row = add(article,'div',null,'row');
+    add(row,'span',statuses[doc.status] || '待复核','tier').dataset.tier = doc.status;
+    add(row,'span',doc.kind === 'pdf' ? '上传 PDF' : (doc.via ? '开放全文' : '在线文献'));
+    if (doc.via && doc.via !== 'PDF') add(row,'span',doc.via,'small');
+    const pmc = doc.kind === 'open' && recordLinks(doc).pmc;
+    if (pmc) external(row,doc.pmcid,pmc);
+    add(article,'h3',doc.title || '未提取到题名');
+    const info = [];
+    if (doc.page_count > 0) info.push(doc.page_count+' 页');
+    if (doc.characters > 0 && Number.isInteger(doc.reviewed_chars)) {
+      info.push('已分析 '+doc.reviewed_chars.toLocaleString()+' / '+doc.characters.toLocaleString()+' 个提取字符');
+    }
+    if (info.length) add(article,'p',info.join(' · '));
+    if (doc.sections?.length) add(article,'p',doc.sections.join(' · '),'small');
+    if (doc.reason) add(article,'p',doc.reason);
+    if (doc.sha256) add(article,'code','SHA-256  '+doc.sha256);
+  }
+}
+function materialsNote(report, english) {
+  if (!report.sources.length || report.review_status === 'insufficient') {
+    return english ? 'Insufficient evidence for a review.' : '可核实的证据不足，未生成综述。';
+  }
+  if (report.deep_review) {
+    const {read,partial} = documentCounts(report);
+    const bodyCitations = report.sources.filter(s=>['上传 PDF','开放全文','开放正文片段'].includes(s.location)).length;
+    if (!read && !partial && !bodyCitations) {
+      return english ? 'Deep review obtained no usable body text. This synthesis used abstracts only.'
+                     : '深度综述未获取到可用的正文，本次仅使用摘要。';
+    }
+    return english
+      ? 'Full-text Deep Review · All extracted text analyzed for '+read+', partial text for '+partial+'. '+bodyCitations+(bodyCitations===1?' reference cites':' references cite')+' body text. Images were not analyzed.'
+      : '全文深度综述 · '+read+' 篇已分析全部提取文字，'+partial+' 篇分析了部分文字。'+bodyCitations+' 条引文来自正文。未识别图片内容。';
+  }
+  const count = report.open_passages_count;
+  if (!Number.isInteger(count) || count < 0) {
+    return english ? 'See each citation for its evidence source.' : '请在各条引用中查看证据来源。';
+  }
+  if (!count) return english ? 'This synthesis used abstracts only. No full text was read.' : '本次综合仅使用摘要，未读取正文。';
+  return english
+    ? 'This synthesis used abstracts and open full-text excerpts from '+count+(count === 1 ? ' paper.' : ' papers.')+' No paper was read in full.'
+    : '本次综合使用入选文献的摘要，其中 '+count+' 篇补充开放正文片段，未通读全文。';
+}
+function displayLanguage(lang) {
+  const english = lang === 'en';
+  const report = english ? currentReport.english : currentReport;
+  if (!report) return;
+  const {sources, sections, warnings=[]} = report;
+  const opened = new Set([...$('sources').children].filter(el=>el.open).map(el=>el.id));
+  for (const id of ['review','title','notice','materials','coverage','questionText','run-scope']) $(id).lang = lang;
+  $('lang-zh').setAttribute('aria-pressed',String(!english));
+  $('lang-en').setAttribute('aria-pressed',String(english));
+  for (const ext of ['html','md']) {
+    $('download-'+ext).hidden = english;
+    $('download-en-'+ext).hidden = !english;
+    if (english) $('download-en-'+ext).href = '/download/' + active + '/report-en.' + ext;
+  }
+  $('questionText').textContent = report.question || currentReport.question;
+  displayScope(report.discipline_label, report.focus, report.index, english);
+  $('title').textContent = report.title || (english ? 'Literature Review' : '文献综述');
+  $('abstract').textContent = english ? 'Abstract' : '摘要';
+  $('materials').textContent = materialsNote(currentReport,english);
+  $('back').textContent = english ? '↑ Back to review' : '↑ 返回综述开头';
+  $('coverage').textContent = [report.index,report.coverage].filter(Boolean).join(' · ');
+  $('notice').hidden = !warnings.length;
+  $('notice').open = warnings.length <= 2;
+  $('notice-text').textContent = english ? 'Coverage and evidence notes ('+warnings.length+')' : warnings.length + ' 条覆盖范围与证据提示';
+  $('warnings').replaceChildren();
+  for (const warning of warnings) add($('warnings'),'li',warning);
+  $('sources').replaceChildren();
+  $('sources').hidden = !sources.length;
+  add($('sources'), 'h2', english ? 'Sources and evidence' : '证据与出处');
+  const locations = {'开放正文片段':'Open full-text excerpt','开放全文':'Open full text','上传 PDF':'Uploaded PDF','摘要':'Abstract'};
+  for (const source of sources) {
+    const details = add($('sources'), 'details', null, 'source');
+    details.id = 'source-' + source.n;
+    details.open = opened.has(details.id);
+    add(details, 'summary', '[' + source.n + '] ' + source.title);
+    const location = english ? locations[source.location] || source.location : source.location;
+    const provider = source.provider === 'PDF' ? '' : source.provider;
+    add(details, 'p', [source.kind,location,source.locator,provider,source.journal,source.year].filter(Boolean).join(' · '), 'small');
+    if (source.quote) add(details, 'blockquote', source.quote);
+    if (source.comment) add(details, 'p', source.comment);
+    if (source.location !== '上传 PDF' && source.provider !== 'PDF') {
+      addRecordLinks(add(details, 'p',null,'record-links'),source,recordLinks(source));
+    }
+  }
+  const summary = $('summary');
+  summary.replaceChildren();
+  const fallback = english ? 'Insufficient evidence for a verified review.' : '证据不足，未生成可核实的综述。';
+  for (const part of (report.summary || fallback).split(/(\[[0-9,，、\s]+\])/)) {
+    if (/^\[[0-9,，、\s]+\]$/.test(part)) {
+      for (const n of part.match(/\d+/g) || []) citation(summary,Number(n));
+    } else summary.append(part);
+  }
+  $('sections').replaceChildren();
+  for (const section of sections) {
+    const group = add($('sections'), 'section', null, 'segment');
+    add(group, 'h2', section.heading);
+    for (const point of section.points) {
+      const p = add(group, 'p', point.text);
+      for (const n of point.refs) citation(p,n);
+    }
+  }
+}
+for (const lang of ['zh','en']) {
+  $('lang-'+lang).onclick = () => {
+    if (!currentReport?.english || $('review').lang === lang) return;
+    displayLanguage(lang);
+    history.replaceState({lang},'');
+  };
+}
+function renderReport(report) {
+  currentReport = report;
+  const {sources, queries} = report;
+  for (const ext of ['html','md','json','csv','ris']) {
+    $('download-'+ext).href = '/download/' + active + '/report.' + ext;
+  }
+  $('sources').replaceChildren();
+  displayLanguage(report.english && history.state?.lang !== 'zh' ? 'en' : 'zh');
+  const counts = renderLibrary(report);
+  renderDocuments(report);
+  $('stats').textContent = [queries.length + ' 次检索', ...counts, '引用 '+sources.length+' 篇',
+    Number.isFinite(report.elapsed) ? '耗时 ' + Math.round(report.elapsed) + ' 秒' : ''].filter(Boolean).join('　·　');
+  $('queries').replaceChildren();
+  $('query-count').textContent = queries.length;
+  queries.forEach((item,i) => {
+    const block = add($('queries'), 'div', null, 'query');
+    const fields = ['#'+(i+1),item.provider, Number.isFinite(item.total) ? '命中 '+item.total+' 条' : '命中数不可用'];
+    if (Number.isFinite(item.fetched)) fields.push('获取 '+item.fetched+' 条');
+    if (item.abstract_only) fields.push('限有摘要');
+    if (item.truncated && !item.error) fields.push('未取完');
+    if (item.error) fields.push('检索异常 · '+item.error);
+    add(block,'strong',fields.filter(Boolean).join('　·　'),item.error || item.truncated ? 'caution' : '');
+    add(block, 'code', item.query);
+  });
+  showPane('review');
+  $('report').hidden = $('footer').hidden = false;
+  $('log').open = false;
+}
+
+async function api(path, payload) {
+  const headers = {'X-Research-Token':token};
+  if (payload) headers['Content-Type']='application/json';
+  const response = await fetch(path, {
+    method:payload ? 'POST' : 'GET', headers, cache:'no-store', redirect:'error',
+    body:payload ? JSON.stringify(payload) : undefined, signal:AbortSignal.timeout(30000)
+  });
+  const value = await response.json();
+  if (!response.ok) throw new Error(value.error || '请求失败，状态码 ' + response.status);
+  return value;
+}
+function state(mode, label) {
+  $('status').dataset.state = mode;
+  $('status').textContent = label;
+  busy = mode === 'running';
+  $('new').hidden = busy;
+  $('retry').hidden = mode !== 'paused';
+  $('error').hidden = true;
+  if (!busy) $('step').hidden = true;
+}
+function fail(message, paused=false) {
+  state(paused?'paused':'error', paused?'进度获取中断':'未生成综述');
+  if (paused && currentReport) {
+    $('translation-status').dataset.state = 'paused';
+    $('translation-status').textContent = '英文版进度待确认，你可以继续阅读中文综述。';
+  }
+  $('error').textContent = message;
+  $('error').hidden = false;
+}
+function begin(question) {
+  currentReport = null;
+  $('translation-status').dataset.state = '';
+  $('questionText').lang = $('run-scope').lang = 'zh';
+  $('compose').hidden = true;
+  $('run').hidden = false;
+  $('report').hidden = $('footer').hidden = true;
+  $('events').replaceChildren();
+  $('step').hidden = true;
+  $('questionText').textContent = question;
+  displayScope(question && disciplines[$('discipline').value]?.label, $('focus').value.trim());
+  $('log').open = true;
+  state('running', question ? '正在提交问题' : '正在读取记录');
+}
+function englishControls(status, error) {
+  const ready = Boolean(currentReport.english);
+  const pending = status === 'running';
+  const failed = status === 'error';
+  const action = $('generate-english');
+  const note = $('translation-status');
+  const insufficient = !currentReport.sources.length || currentReport.review_status === 'insufficient';
+  $('edition').hidden = insufficient && !failed;
+  $('editions').hidden = !ready;
+  action.hidden = action.disabled = pending || ready || insufficient;
+  action.textContent = failed ? '重试生成英文版' : '生成英文版';
+  note.dataset.state = status;
+  note.textContent = insufficient ? error || '本次证据不足，无法生成英文版。'
+    : ready ? '两个版本共用文献库和引用编号。'
+    : pending ? '正在生成英文版。你可以先阅读中文综述。'
+    : (failed ? (error || '英文版生成失败。')+' ' : '') + '生成英文版将额外使用本人 Codex 额度。';
+}
+function updateReport(data) {
+  const status = data.report.review_status;
+  const englishStatus = data.report.english ? 'done' : data.english_status || 'idle';
+  // Only mount the shared library once. Polling must preserve open citations and filters.
+  if (!currentReport) {
+    renderReport(data.report);
+  } else if (!currentReport.english && data.report.english) {
+    currentReport = data.report;
+    displayLanguage('en');
+  }
+  if (englishStatus === 'running' && $('translation-status').dataset.state === 'running') return;
+  englishControls(englishStatus, data.english_error);
+  $('step').hidden = true;
+  if (englishStatus === 'running') state('running','中文已完成，正在生成英文版');
+  else if (status === 'insufficient') state('partial','证据不足');
+  else if (status === 'partial') state('partial','部分完成');
+  else state('done',data.report.english ? '中英文综述已完成' : '已生成中文综述');
+}
+async function poll() {
+  if (polling || !active) return;
+  polling = true;
+  if (!currentReport || !busy) state('running','正在读取记录');
+  try {
+    while (true) {
+      const data = await api('/api/run/' + active);
+      if (data.id !== active) throw new Error('返回的任务编号不一致。');
+      if (!currentReport) $('questionText').textContent = data.question;
+      if (!currentReport && Object.prototype.hasOwnProperty.call(disciplines,data.discipline)) {
+        $('discipline').value = data.discipline;
+        $('focus').value = data.focus || '';
+        displayScope(disciplines[data.discipline].label, data.focus);
+      }
+      const events = $('events');
+      const follow = events.scrollHeight - events.scrollTop - events.clientHeight < 30;
+      const updates = data.events.slice(events.childElementCount);
+      for (const event of updates) {
+        const line = add($('events'), 'li');
+        add(line, 'time', event.at);
+        add(line, 'span', event.message);
+      }
+      if (updates.length && follow) events.scrollTop = events.scrollHeight;
+      if (updates.length && data.status === 'running') {
+        $('step').textContent = updates.at(-1).message;
+        $('step').hidden = false;
+      }
+      if (data.status === 'done' && data.report) {
+        updateReport(data);
+        if (!busy) return;
+      } else if (data.status !== 'running') {
+        fail(data.error || '任务结束，未收到完整结果。');
+        return;
+      } else if ($('status').textContent !== '研究进行中') {
+        $('status').textContent = '研究进行中';
+      }
+      await new Promise(resolve=>setTimeout(resolve,1500));
+    }
+  } catch(error) {
+    fail('暂时无法读取本机记录。重新获取进度不会重复提交。' + error.message, true);
+  } finally {
+    polling = false;
+  }
+}
+$('generate-english').onclick = async () => {
+  if (busy || polling || !active || !currentReport || currentReport.english || $('generate-english').disabled) return;
+  englishControls('running');
+  state('running','中文已完成，正在生成英文版');
+  try {
+    const result = await api('/api/run/'+active+'/english', {});
+    if (result.id !== active) throw new Error('返回的任务编号不一致。');
+    await poll();
+  } catch(error) {
+    fail('无法确认英文版的提交结果。请重新获取进度，中文综述仍可阅读。'+error.message, true);
+  }
+};
+function update() {
+  const value = $('question').value;
+  $('start').disabled = !value.trim() || busy || (attachments.length > 0 && !$('pdf-consent').checked);
+  $('count').textContent = value.length + ' / ' + $('question').maxLength;
+}
+$('question').oninput = update;
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  const question = $('question').value.trim();
+  const discipline = $('discipline').value;
+  const focus = $('focus').value.trim();
+  if (busy || !question) return;
+  const deep = $('deep').checked;
+  const files = deep ? attachments : [];
+  const pdf_consent = files.length > 0 && $('pdf-consent').checked;
+  if (files.length && !pdf_consent) return fileError('请先确认你有权处理所选 PDF 并同意在线分析。');
+  begin(question);
+  update();
+  let pdfs;
+  try {
+    if (files.length) $('status').textContent = '正在本机读取所选 PDF';
+    pdfs = await Promise.all(files.map(encodePdf));
+    if (new Set(pdfs).size !== pdfs.length) throw new Error('所选 PDF 内容重复，请移除重复文件。');
+  } catch (error) {
+    busy = false;
+    $('run').hidden = true;
+    $('compose').hidden = false;
+    fileError(error.message);
+    update();
+    $('pdf-files').focus();
+    return;
+  }
+  try {
+    const result = await api('/api/run', {question,discipline,focus,deep,pdfs,pdf_consent,english:$('english').checked});
+    if (!validId(result.id)) throw new Error('无效的任务编号。');
+    showFiles([]);
+    pdfs.length = 0;
+    active = result.id;
+    history.replaceState(null,'','/?run=' + active);
+    await poll();
+  } catch(error) {
+    fail('无法确认提交结果。' + error.message);
+  }
+};
+$('new').onclick = () => {
+  if (busy) return;
+  history.replaceState(null,'','/');
+  $('question').value = !$('error').hidden && !currentReport ? $('questionText').textContent : '';
+  if ($('error').hidden || currentReport) {
+    $('discipline').value = 'auto';
+    $('focus').value = '';
+    $('english').checked = false;
+    $('deep').checked = true;
+    $('deep').onchange();
+  }
+  showFiles([]);
+  displayChoice();
+  $('new').hidden = $('run').hidden = true;
+  $('compose').hidden = false;
+  active = '';
+  currentReport = null;
+  update();
+  $('question').focus();
+};
+$('retry').onclick = () => { if (!busy && active) poll(); };
+const run = new URLSearchParams(location.search).get('run');
+if (validId(run)) {
+  active = run;
+  begin('');
+  poll();
+} else update();
+})();
+</script>
+</body>
+</html>

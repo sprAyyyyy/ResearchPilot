@@ -348,3 +348,12 @@ only in the explicit offline experiment, within existing budgets.
 ### Day 8B exact run-local retrieval reuse
 
 Treat reuse as an optimization below the existing logical tool charge. Bind it to the validated request, eligible set and authoritative revision, and revalidate every cached record. Preserve host retrieval skips, strict correction behavior and evidence acceptance. Keep the trace and cache opt-in for fictional abstract execution with MockTransport.
+
+## Day 9 · Bounded personal workbench
+
+Use a loopback workbench for a single user. Preserve citations by assigning
+document identities, section names, page numbers, hashes and offsets in the
+host. Use only approved public discovery services and licensed PMC text.
+Authorised uploads are parsed with pypdf 7.4.2 in a resource-limited worker
+and selected text is processed online. This preview does not change production
+document-admission policy. Keep original files and raw run exports outside Git.

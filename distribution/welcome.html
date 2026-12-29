@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>ResearchPilot · 登录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#172940;background:#f4f7fc;font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:610px;margin:clamp(26px,12vh,140px) auto;padding:24px}
+section{background:white;border:1px solid #dce4f2;padding:clamp(22px,5vw,44px);border-radius:22px;box-shadow:0 12px 46px #20324d0a}
+header{display:flex;align-items:center;gap:10px;font-size:21px;letter-spacing:-.5px;font-weight:740}
+h1{font-size:clamp(24px,4vw,30px);line-height:1.45;margin:34px 0 9px;letter-spacing:-.5px}
+p{margin:0 0 20px;color:#516078}button{cursor:pointer;background:#2e54bf;padding:13px 18px;color:white;font-weight:600;line-height:1.5;border-radius:10px;border:0;font-family:inherit;font-size:16px;width:100%}
+button:hover{background:#1b409e}button:disabled{opacity:.6;cursor:wait}#msg{font-size:14px;margin-top:12px;color:#37528c}
+small{display:block;margin-top:20px;color:#57697d;line-height:1.7}#exit{background:transparent;color:#41516a;font-size:14px}
+</style>
+</head>
+<body><main>
+<section>
+<header><svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#3058cb"/><path d="M7 11 18 6l11 5-11 5L7 11Z" fill="white"/><path d="m7 17 11 5 11-5M7 23l11 5 11-5" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>ResearchPilot</header>
+<h1>登录后，开始你的多学科文献综述</h1>
+<p>使用你自己的 ChatGPT 账号。登录会打开官方授权页，完成后请回到这里。需要可用的 Codex 权限与额度。</p>
+<button id="login">使用 ChatGPT 登录</button>
+<div role="status" id="msg"></div>
+<small>仅输入公开信息。Codex 在线处理问题、研究方向和文献材料。检索词和文献编号可能发送至 Crossref、OpenAlex、Europe PMC 或 NCBI。请勿输入 API 密钥、个人隐私或未公开的研究数据。</small>
+</section>
+<button id="exit">退出 ResearchPilot</button>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const request=(action,method='POST')=>fetch('/desktop/'+action,{method,headers:{'X-Research-Token':'__TOKEN__'},cache:'no-store'});
+async function poll(){
+ try{
+  const r=await request('status','GET');if(!r.ok)throw Error();
+  const s=(await r.json()).state;
+  if(s==='ready'){location.replace('/');return}
+  el('login').disabled=s==='signing';
+  if(s==='signing'){el('msg').textContent='请在官方页面完成登录，此页会自动继续。登录窗口最长等待 5 分钟。';setTimeout(poll,1800)}
+  if(s==='failed'){el('msg').textContent='未能确认登录。请检查网络和账号权限后重试。'}
+ }catch{el('msg').textContent='工作台已关闭，请重新打开应用。'}
+}
+el('login').onclick=async()=>{
+ el('login').disabled=true;
+ try{await request('login');await poll()}catch{el('msg').textContent='连接中断，请重新打开应用。'}
+};
+el('exit').onclick=async()=>{if((await request('exit')).ok)document.body.textContent='已退出，可关闭页面。';else el('msg').textContent='请等待登录结束。'};
+poll();
+</script>
+</body></html>

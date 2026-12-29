@@ -1200,3 +1200,13 @@ epoch remains blocked.
 ### Day 8B offline retrieval efficiency
 
 Review the [controlled comparison](demo/day-08b/RETRIEVAL_EFFICIENCY.md) and [learning notes](learning/day-08b.md). The candidate keeps production activation, the frozen corpus, and the existing host acquisition policy unchanged. Review dispatch accounting, evidence invalidation, deadline and cancellation behavior. Retain both Day 8A hosted storage failures as unresolved reliability debt.
+
+## Day 9 · Windows personal preview
+
+See [the operating guide](../live_review/README.md) and
+[the public example](demo/full-text-review/README.md). The separate interactive
+workflow was tested by opening the Windows build and uploading an open-access
+article. The live example is not part of the frozen evaluation. Ruff and the
+109 focused workbench tests passed on Windows. The full Windows pytest run
+stopped at collection because the legacy PDF worker relies on Unix resource
+limits. Both desktop signing and independent scientific review remain open.
